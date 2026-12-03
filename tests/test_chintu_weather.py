@@ -156,12 +156,18 @@ def test_all_7_creative_weather_shows_audio_and_renderer():
             assert wf.getnchannels() == 1
             assert wf.getnframes() > 1000
 
-        # Ambient weather persists gently after show ends
+        # On-demand default (weather_ambient=False): returns cleanly to pure black face after show ends
         end_frame = machine.step(0.05)
-        assert end_frame.weather_condition == cond
-        assert 0.4 <= end_frame.weather_intensity <= 0.6
+        assert end_frame.weather_intensity == 0.0
 
-    # Clearing weather turns off ambient backdrop
+        # Optional Ambient mode persists gently when explicitly enabled
+        machine.set_weather_ambient(True)
+        amb_frame = machine.step(0.05)
+        assert amb_frame.weather_condition == cond
+        assert 0.4 <= amb_frame.weather_intensity <= 0.6
+        machine.set_weather_ambient(False)
+
+    # Clearing weather turns off snapshot & backdrop
     machine.clear_weather()
     cleared = machine.step(0.05)
     assert cleared.weather_condition == ""

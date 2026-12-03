@@ -145,6 +145,7 @@ SFX_KINDS: Tuple[str, ...] = (
     "adjust_blip",
     "adjusted_ok",
     "alarm_ring",
+    "reminder_chime",
     "babble_happy",
     "babble_curious",
     "babble_affection",
@@ -253,6 +254,25 @@ def synthesize_sfx_wav(kind: str, sample_rate: int = 44100) -> bytes:
             peak_db=-12.5,
             sample_rate=sample_rate,
             harmonic2=0.35,
+        )
+    if k == "reminder_chime":
+        # Gentle three-note celesta/marimba reminder chime (C5 -> E5 -> G5 -> C6)
+        notes = (523.25, 659.25, 783.99, 1046.50)
+
+        def _rem_chime(u: float) -> Tuple[float, float]:
+            pos = u * len(notes)
+            idx = min(len(notes) - 1, int(pos))
+            local = pos - idx
+            rise = min(1.0, local / 0.06)
+            decay = math.exp(-local * 4.0)
+            return (notes[idx], rise * decay)
+
+        return _render_procedural_sfx_wav(
+            0.78,
+            _rem_chime,
+            peak_db=-13.0,
+            sample_rate=sample_rate,
+            harmonic2=0.14,
         )
     if k in ("babble_happy", "babble_curious", "babble_affection"):
         # Warm soft marimba-like pet chirps (gentle pluck decay, never harsh beeps)

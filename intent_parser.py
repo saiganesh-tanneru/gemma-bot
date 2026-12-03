@@ -5,6 +5,7 @@ validation, action allowlist, non-blocking async wrapper, and Phase 1 keyword fa
 
 from abc import ABC, abstractmethod
 import asyncio
+from datetime import datetime
 import json
 import logging
 import re
@@ -14,6 +15,7 @@ from typing import Any, Dict, Optional
 import urllib.request
 
 import config
+from reminders import parse_reminder_command
 
 _CONTROLLER_DIR = str(Path(__file__).resolve().parent / "controllers" / "gemma_bot_controller")
 if _CONTROLLER_DIR not in sys.path:
@@ -32,7 +34,19 @@ except Exception:
 
 logger = logging.getLogger("gemma_intent_parser")
 
-ALLOWED_ACTIONS = frozenset({"express", "move", "speak", "theme", "interrupt", "none"})
+ALLOWED_ACTIONS = frozenset({
+    "express",
+    "move",
+    "speak",
+    "theme",
+    "interrupt",
+    "none",
+    "reminder_create",
+    "reminder_list",
+    "reminder_cancel",
+    "reminder_snooze",
+    "reminder_dismiss",
+})
 ALLOWED_MOODS = _ENGINE_MOODS
 ALLOWED_GESTURES = (
     frozenset(_ENGINE_GESTURES.keys())
@@ -45,7 +59,7 @@ ALLOWED_GESTURES = (
 )
 ALLOWED_SCREENS = frozenset({"CYAN", "GREEN", "AMBER", "BLUE", "PURPLE", "WHITE"})
 ALLOWED_GAZES = frozenset({"left", "right", "up", "down", "center"})
-ALLOWED_KEYS = frozenset({"action", "gesture", "mood", "screen", "gaze", "speech"})
+ALLOWED_KEYS = frozenset({"action", "gesture", "mood", "screen", "gaze", "speech", "reminder"})
 
 # ---------------------------------------------------------------------------
 # Phase 1 word-boundary keyword parser (used as deterministic fallback)
@@ -147,7 +161,22 @@ MOOD_RULES = [
 
 
 def parse_keyword_intent(prompt: str) -> Dict[str, Any]:
-    """Word-boundary keyword parser with multi-word phrase precedence."""
+    """Word-boundary keyword + offline reminder parser with multi-word phrase precedence."""
+    rem = parse_reminder_command(prompt)
+    if rem is not None:
+        out: Dict[str, Any] = {
+            "thought": prompt,
+            "action": rem["action"],
+            "reminder": {
+                k: v for k, v in rem.items()
+                if k in ("title", "due_at", "recurrence", "delay_s", "query")
+            },
+        }
+        for k in ("mood", "gesture", "speech"):
+            if k in rem and rem[k]:
+                out[k] = rem[k]
+        return out
+
     p = prompt.lower().strip()
     action: Dict[str, Any] = {"thought": prompt}
 
@@ -216,6 +245,27 @@ def validate_intent_json(raw_text: str) -> Dict[str, Any]:
         if sp:
             out["speech"] = sp
 
+    if "reminder" in data and data["reminder"] is not None:
+        if not isinstance(data["reminder"], dict):
+            raise ValueError("Field 'reminder' must be an object")
+        rem_in = data["reminder"]
+        rem_out: Dict[str, Any] = {}
+        if rem_in.get("title") is not None:
+            rem_out["title"] = str(rem_in["title"]).strip()[:140]
+        if rem_in.get("due_iso") is not None:
+            dt = datetime.fromisoformat(str(rem_in["due_iso"]))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.now().astimezone().tzinfo)
+            rem_out["due_at"] = dt.timestamp()
+        if rem_in.get("delay_seconds") is not None:
+            rem_out["delay_s"] = max(1.0, float(rem_in["delay_seconds"]))
+        if rem_in.get("recurrence") is not None:
+            rem_out["recurrence"] = str(rem_in["recurrence"]).strip().lower()
+        if rem_in.get("query") is not None:
+            rem_out["query"] = str(rem_in["query"]).strip()[:140]
+        if rem_out:
+            out["reminder"] = rem_out
+
     if action == "interrupt":
         out["interrupt"] = True
 
@@ -236,11 +286,12 @@ class SarvamIntentProvider(IntentProvider):
     SYSTEM_PROMPT = (
         "You translate English, Telugu, or Tanglish user requests for a desktop companion robot "
         "(Gemma-Bot) into a single JSON object. "
-        "Allowed action: express, move, speak, theme, interrupt, none. "
+        "Allowed action: express, move, speak, theme, interrupt, none, reminder_create, reminder_list, reminder_cancel, reminder_snooze, reminder_dismiss. "
         f"Allowed moods: {', '.join(sorted(ALLOWED_MOODS))}. "
         f"Allowed gestures: {', '.join(sorted(ALLOWED_GESTURES))}. "
         "Allowed screen: CYAN, GREEN, AMBER, BLUE, PURPLE, WHITE. "
         "Allowed gaze: left, right, up, down, center. "
+        "For reminder_* actions, include a 'reminder' object with title, due_iso (ISO-8601) or delay_seconds, recurrence (none/daily/weekdays/weekly), or query. "
         "Reply ONLY with JSON."
     )
 
@@ -258,6 +309,17 @@ class SarvamIntentProvider(IntentProvider):
                     "screen": {"type": ["string", "null"], "enum": sorted(ALLOWED_SCREENS) + [None]},
                     "gaze": {"type": ["string", "null"], "enum": sorted(ALLOWED_GAZES) + [None]},
                     "speech": {"type": ["string", "null"]},
+                    "reminder": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "title": {"type": ["string", "null"]},
+                            "due_iso": {"type": ["string", "null"]},
+                            "delay_seconds": {"type": ["number", "null"]},
+                            "recurrence": {"type": ["string", "null"]},
+                            "query": {"type": ["string", "null"]},
+                        },
+                        "additionalProperties": False,
+                    },
                 },
                 "required": ["action"],
                 "additionalProperties": False,
@@ -279,10 +341,11 @@ class SarvamIntentProvider(IntentProvider):
         if not self.api_key:
             raise RuntimeError("SARVAM_API_KEY is not configured")
 
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
         payload = {
             "model": self.model,
             "messages": [
-                {"role": "system", "content": self.SYSTEM_PROMPT},
+                {"role": "system", "content": f"{self.SYSTEM_PROMPT} Current local time: {now_iso}."},
                 {"role": "user", "content": text},
             ],
             "response_format": self.RESPONSE_FORMAT,

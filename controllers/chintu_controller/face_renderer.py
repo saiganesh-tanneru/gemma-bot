@@ -53,9 +53,38 @@ _PIXEL_FONT_3X5: Dict[str, Tuple[str, ...]] = {
     "7": ("111", "001", "001", "010", "010"),
     "8": ("111", "101", "111", "101", "111"),
     "9": ("111", "101", "111", "001", "111"),
-    "-": ("000", "000", "111", "000", "000"),
+    "A": ("010", "101", "111", "101", "101"),
+    "B": ("110", "101", "110", "101", "110"),
     "C": ("111", "100", "100", "100", "111"),
+    "D": ("110", "101", "101", "101", "110"),
+    "E": ("111", "100", "110", "100", "111"),
     "F": ("111", "100", "110", "100", "100"),
+    "G": ("111", "100", "101", "101", "111"),
+    "H": ("101", "101", "111", "101", "101"),
+    "I": ("111", "010", "010", "010", "111"),
+    "J": ("001", "001", "001", "101", "111"),
+    "K": ("101", "101", "110", "101", "101"),
+    "L": ("100", "100", "100", "100", "111"),
+    "M": ("101", "111", "111", "101", "101"),
+    "N": ("110", "101", "101", "101", "101"),
+    "O": ("111", "101", "101", "101", "111"),
+    "P": ("111", "101", "111", "100", "100"),
+    "Q": ("111", "101", "101", "111", "001"),
+    "R": ("111", "101", "110", "101", "101"),
+    "S": ("011", "100", "010", "001", "110"),
+    "s": ("000", "011", "010", "001", "110"),
+    "T": ("111", "010", "010", "010", "010"),
+    "U": ("101", "101", "101", "101", "111"),
+    "V": ("101", "101", "101", "101", "010"),
+    "W": ("101", "101", "111", "111", "101"),
+    "X": ("101", "101", "010", "101", "101"),
+    "Y": ("101", "101", "010", "010", "010"),
+    "Z": ("111", "001", "010", "100", "111"),
+    "-": ("000", "000", "111", "000", "000"),
+    ":": ("000", "010", "000", "010", "000"),
+    ".": ("000", "000", "000", "000", "010"),
+    "!": ("010", "010", "010", "000", "010"),
+    "/": ("001", "001", "010", "100", "100"),
     " ": ("000", "000", "000", "000", "000"),
 }
 
@@ -150,6 +179,8 @@ class FaceFrameState:
     umbrella_alpha: float = 0.0  # 0..1 overhead umbrella open progress during rain
     blanket_alpha: float = 0.0  # 0..1 cozy pull-up blanket during starry night
     jacket_alpha: float = 0.0  # 0..1 zip-up winter puffer jacket during snow
+    reminder_label: str = ""  # active or upcoming reminder pill text
+    reminder_ringing: bool = False  # True while a reminder is actively ringing
 
 
 def compute_uniform_band(disp_w: int, disp_h: int) -> Tuple[float, float, float]:
@@ -502,10 +533,20 @@ class FaceRenderer:
             self._draw_rounded_rect(20.0, top_y, 88.0, 15.0, 4.0, 0xE11D48, b)
             self._draw_rounded_rect(28.0, top_y - 2.0, 72.0, 4.5, 2.0, 0x38BDF8, b)
 
-    def _draw_pixel_text_screen(self, x: float, y: float, text: str, pixel_sz: float, color: int, brightness: float) -> None:
+    def _draw_pixel_text_screen(
+        self,
+        x: float,
+        y: float,
+        text: str,
+        pixel_sz: float,
+        color: int,
+        brightness: float,
+        degree_units: bool = True,
+    ) -> None:
         cx = x
-        for ch in str(text).upper():
-            if ch in ("C", "F") and cx > x:
+        for raw_ch in str(text):
+            ch = raw_ch if raw_ch in _PIXEL_FONT_3X5 else raw_ch.upper()
+            if degree_units and ch in ("C", "F") and cx > x:
                 # Tiny degree dot before C/F
                 self._screen_rect(cx, y, pixel_sz * 0.9, pixel_sz * 0.9, color, brightness)
                 cx += pixel_sz * 1.6
@@ -523,6 +564,42 @@ class FaceRenderer:
                                 brightness,
                             )
                 cx += pixel_sz * 4.0
+
+    def _draw_reminder_banner(self, state: FaceFrameState) -> None:
+        """Draws an offline-friendly reminder pill in the lower AMOLED margin without touching eyes."""
+        if self.disp_h < 300 or not state.reminder_label:
+            return
+        b = max(0.65, state.brightness)
+        raw_label = str(state.reminder_label).strip()[:24]
+        label = "".join(ch if ch == "s" else ch.upper() for ch in raw_label)
+        pixel_sz = 2.0 if state.reminder_ringing else 1.5
+        char_w = pixel_sz * 4.0
+        text_w = max(0.0, len(label) * char_w - pixel_sz)
+        pill_w = min(self.disp_w - 28.0, text_w + 34.0)
+        pill_h = 24.0 if state.reminder_ringing else 19.0
+        pill_x = (self.disp_w - pill_w) * 0.5
+        pill_y = self.disp_h - pill_h - 14.0
+
+        border_col = COLOR_GOLD if state.reminder_ringing else COLOR_EYE_DIM
+        bg_col = 0x1A1405 if state.reminder_ringing else 0x0A151B
+        self._screen_rect(pill_x - 1.5, pill_y - 1.5, pill_w + 3.0, pill_h + 3.0, border_col, b)
+        self._screen_rect(pill_x, pill_y, pill_w, pill_h, bg_col, 1.0)
+
+        # Mini bell indicator on the left side of the pill
+        dot_col = COLOR_GOLD if state.reminder_ringing else COLOR_EYE_BRIGHT
+        dot_sz = 7.0 if state.reminder_ringing else 6.0
+        self._screen_rect(pill_x + 9.0, pill_y + (pill_h - dot_sz) * 0.5, dot_sz, dot_sz, dot_col, b)
+        text_col = COLOR_WHITE if state.reminder_ringing else COLOR_EYE_BRIGHT
+        text_y = pill_y + (pill_h - pixel_sz * 5.0) * 0.5
+        self._draw_pixel_text_screen(
+            pill_x + 21.0,
+            text_y,
+            label,
+            pixel_sz,
+            text_col,
+            b,
+            degree_units=False,
+        )
 
     def _draw_weather_badge(self, state: FaceFrameState) -> None:
         if self.disp_h < 300 or not state.weather_temp_label or state.bell_alpha > 0.05:
@@ -979,6 +1056,9 @@ class FaceRenderer:
         # Charging glyph (ONLY addition in CHARGING_SLEEP)
         if state.is_charging:
             self._draw_charging_glyph(max(0.55, state.brightness))
+
+        if state.reminder_label:
+            self._draw_reminder_banner(state)
 
 
 def build_storyboard_frame(state_name: str, progress: float = 0.5, is_charging: bool = False) -> FaceFrameState:

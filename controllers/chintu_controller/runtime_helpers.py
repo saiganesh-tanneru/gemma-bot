@@ -42,6 +42,31 @@ def process_chintu_command_queue(
             active_machine.trigger_alarm()
         if "alarm_in_s" in cmd and cmd["alarm_in_s"] is not None:
             active_machine.schedule_alarm_in(float(cmd["alarm_in_s"]))
+        if cmd.get("reminder_sync"):
+            active_machine.sync_active_reminder_state()
+            if isinstance(cmd.get("last_reminder_reply"), str) and cmd["last_reminder_reply"]:
+                active_machine.last_reminder_reply = cmd["last_reminder_reply"]
+        if isinstance(cmd.get("reminder_create"), dict):
+            rc = cmd["reminder_create"]
+            active_machine.create_reminder(
+                title=str(rc.get("title") or "Reminder"),
+                in_s=float(rc["in_s"]) if rc.get("in_s") is not None else None,
+                due_at=float(rc["due_at"]) if rc.get("due_at") is not None else None,
+                recurrence=str(rc.get("recurrence") or "none"),
+                source=str(rc.get("source") or "command"),
+            )
+        if cmd.get("reminder_snooze") is not None:
+            val = cmd["reminder_snooze"]
+            delay_s = float(val.get("delay_s", 300.0)) if isinstance(val, dict) else (float(val) if isinstance(val, (int, float)) else 300.0)
+            rid = val.get("id") if isinstance(val, dict) else None
+            active_machine.snooze_active_reminder(reminder_id=rid, delay_s=delay_s)
+        if cmd.get("reminder_dismiss"):
+            val = cmd["reminder_dismiss"]
+            rid = val.get("id") if isinstance(val, dict) else (val if isinstance(val, str) else None)
+            active_machine.dismiss_active_reminder(reminder_id=rid)
+        if cmd.get("reminder_cancel"):
+            rid = str(cmd["reminder_cancel"])
+            active_machine.cancel_reminder(rid)
         if cmd.get("clap"):
             active_machine.handle_loud_sound(pan_deg=float(cmd.get("pan_deg", 20.0)))
         if "face_pan_deg" in cmd:
@@ -87,6 +112,7 @@ def sync_chintu_status(
 ) -> None:
     """Publishes identical live status & frame payloads for /status and /playground."""
     events = getattr(audio_player, "events", None)
+    rem_snap = machine.reminder_status_snapshot()
     CHINTU_STATUS.update({
         "product": "Chintu",
         "manufacturer": "Sarworks",
@@ -124,6 +150,10 @@ def sync_chintu_status(
         "weather_unit": machine.weather_unit,
         "weather_fetching": machine.weather_service.is_fetching,
         "weather_error": machine.weather_error,
+        "active_reminder": rem_snap["active_reminder"],
+        "next_reminder": rem_snap["next_reminder"],
+        "reminders": rem_snap["reminders"],
+        "last_reminder_reply": rem_snap["last_reminder_reply"],
         "tag_log": [
             {"timestamp_s": e.timestamp_s, "state": e.state, "tag": e.tag}
             for e in machine.tag_log[-32:]
@@ -164,5 +194,7 @@ def sync_chintu_status(
             "umbrella_alpha": round(frame.umbrella_alpha, 3),
             "blanket_alpha": round(frame.blanket_alpha, 3),
             "jacket_alpha": round(frame.jacket_alpha, 3),
+            "reminder_label": frame.reminder_label,
+            "reminder_ringing": bool(frame.reminder_ringing),
         },
     })

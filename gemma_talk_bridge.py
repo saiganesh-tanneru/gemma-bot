@@ -319,6 +319,19 @@ async def connect_to_gemma_talk():
                                             "audio": False,
                                         },
                                     )
+                                elif msg_type == "reminder_due":
+                                    rem = data.get("reminder") or {}
+                                    title = str(rem.get("title") or "Reminder")
+                                    logger.info("Reminder Due: %r", title)
+                                    _enqueue_command(
+                                        command_queue,
+                                        {
+                                            "mood": "SURPRISED",
+                                            "gesture": "perk_up",
+                                            "speech": f"Reminder: {title}",
+                                            "audio": False,
+                                        },
+                                    )
 
                             except json.JSONDecodeError as exc:
                                 logger.warning("Ignoring malformed JSON message from Gemma-Talk: %s", exc)

@@ -6,6 +6,7 @@ phase-based gesture trajectories, keyboard/touch input, and HTTP AI commands.
 
 import logging
 import math
+import os
 import random
 import sys
 from pathlib import Path
@@ -31,7 +32,8 @@ from faces import (
 )
 from gestures import GESTURE_DEFAULT_MOOD, GESTURES, resolve_gesture
 from input_map import KEYMAP, apply_key_action, build_keymap
-from server import AICommandHandler, start_command_server
+from reminders import ReminderScheduler, ReminderStore
+from server import AICommandHandler, set_active_reminder_scheduler, start_command_server
 from state import COMMAND_QUEUE, ROBOT_STATE
 from tts import TTSHandle, TTSProvider, create_tts_provider
 
@@ -57,7 +59,12 @@ __all__ = [
 class GemmaBotCompanion:
     """Main Webots companion robot controller."""
 
-    def __init__(self, start_server: bool = True, tts_provider: Optional[TTSProvider] = None):
+    def __init__(
+        self,
+        start_server: bool = True,
+        tts_provider: Optional[TTSProvider] = None,
+        reminder_scheduler: Optional[ReminderScheduler] = None,
+    ):
         self.robot = Supervisor()
         self.timestep = int(self.robot.getBasicTimeStep())
 
@@ -130,6 +137,15 @@ class GemmaBotCompanion:
         self.gesture_frame = 0
         self.gesture_total_frames = 0
         self._was_touched = False
+
+        # Offline-capable persistent reminder scheduler
+        if reminder_scheduler is not None:
+            self.reminder_scheduler = reminder_scheduler
+        else:
+            in_pytest = "pytest" in sys.modules or bool(os.getenv("PYTEST_CURRENT_TEST"))
+            store = ReminderStore(db_path=":memory:") if in_pytest else ReminderStore()
+            self.reminder_scheduler = ReminderScheduler(store=store)
+        set_active_reminder_scheduler(self.reminder_scheduler)
 
         # Background HTTP AI command server
         self.server = start_command_server(config.BOT_PORT, config.BOT_HOST) if start_server else None
@@ -356,6 +372,27 @@ class GemmaBotCompanion:
                     col_val = cmd.get("screen_color") or cmd.get("screen") or cmd.get("theme") or cmd.get("color")
                     self.set_screen_theme(col_val)
 
+                if isinstance(cmd.get("reminder_create"), dict):
+                    rc = cmd["reminder_create"]
+                    self.reminder_scheduler.create(
+                        title=str(rc.get("title") or "Reminder"),
+                        in_s=float(rc["in_s"]) if rc.get("in_s") is not None else None,
+                        due_at=float(rc["due_at"]) if rc.get("due_at") is not None else None,
+                        recurrence=str(rc.get("recurrence") or "none"),
+                        source=str(rc.get("source") or "command"),
+                    )
+                if cmd.get("reminder_snooze") is not None:
+                    val = cmd["reminder_snooze"]
+                    delay_s = float(val.get("delay_s", 300.0)) if isinstance(val, dict) else (float(val) if isinstance(val, (int, float)) else 300.0)
+                    rid = val.get("id") if isinstance(val, dict) else None
+                    self.reminder_scheduler.snooze(reminder_id=rid, delay_s=delay_s)
+                if cmd.get("reminder_dismiss"):
+                    val = cmd["reminder_dismiss"]
+                    rid = val.get("id") if isinstance(val, dict) else (val if isinstance(val, str) else None)
+                    self.reminder_scheduler.dismiss(reminder_id=rid)
+                if cmd.get("reminder_cancel"):
+                    self.reminder_scheduler.cancel(str(cmd["reminder_cancel"]))
+
                 print(f"[AI Command Executed] Mood={self.mood}, Gesture={cmd.get('gesture')}, Theme={self.current_theme}")
             except Exception as e:
                 print(f"[AI Command Error]: {e}")
@@ -363,6 +400,12 @@ class GemmaBotCompanion:
     def update_animation(self) -> None:
         """Updates head servo positions, gestures, blinks, and Emotion Engine timers."""
         self.idle_timer += 1
+
+        # 0. Poll wall-clock persistent reminders
+        for due_rec in self.reminder_scheduler.tick():
+            self.set_mood("SURPRISED", instant=False, play_chirp=True)
+            self.trigger_gesture("perk_up")
+            self.trigger_speech(f"Reminder: {due_rec.title}", play_audio=True)
 
         # 1. Emotion Engine eye morph transition & blink cycle
         self.emotion_engine.step_transition(self.timestep)
@@ -431,6 +474,10 @@ class GemmaBotCompanion:
         ROBOT_STATE["gaze"] = [round(self.gaze_x, 2), round(self.gaze_y, 2)]
         ROBOT_STATE["is_speaking"] = self.speech_timer > 0
         ROBOT_STATE["speech_text"] = self.speech_text if self.speech_timer > 0 else ""
+        rem_snap = self.reminder_scheduler.status_snapshot()
+        ROBOT_STATE["active_reminder"] = rem_snap["active_reminder"]
+        ROBOT_STATE["next_reminder"] = rem_snap["next_reminder"]
+        ROBOT_STATE["reminders"] = rem_snap["reminders"]
 
     def handle_keyboard_input(self) -> None:
         """Processes manual keyboard and rising-edge touch input."""
@@ -444,9 +491,15 @@ class GemmaBotCompanion:
         is_touched = bool(self.touch and self.touch.getValue() > 0.5)
         if is_touched and not self._was_touched:
             self.idle_timer = 0
-            reaction = self.emotion_engine.handle_touch(play_chirp=True)
-            self._apply_emotion_reaction(reaction)
-            print("Head Touched! -> HAPPY")
+            if self.reminder_scheduler.active_ringing() is not None:
+                self.reminder_scheduler.dismiss()
+                self.set_mood("HAPPY", instant=False, play_chirp=True)
+                self.trigger_gesture("nod")
+                self.trigger_speech("Reminder dismissed.", play_audio=True)
+            else:
+                reaction = self.emotion_engine.handle_touch(play_chirp=True)
+                self._apply_emotion_reaction(reaction)
+                print("Head Touched! -> HAPPY")
         self._was_touched = is_touched
 
     def run(self) -> None:

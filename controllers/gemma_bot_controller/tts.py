@@ -84,6 +84,37 @@ class MacSayTTS(TTSProvider):
             return TTSHandle(duration_seconds=None)
 
 
+class EspeakTTS(TTSProvider):
+    """Offline Linux/Raspberry Pi `espeak-ng` / `espeak` fallback TTS provider."""
+
+    def __init__(self) -> None:
+        self.binary = shutil.which("espeak-ng") or shutil.which("espeak")
+
+    def speak(self, text: str, play_audio: bool = True) -> TTSHandle:
+        if not play_audio or not self.binary:
+            return TTSHandle(duration_seconds=None)
+        try:
+            proc = subprocess.Popen(
+                [self.binary, text],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return TTSHandle(duration_seconds=None, process=proc)
+        except Exception as exc:
+            logger.warning("EspeakTTS playback failed: %s", exc)
+            return TTSHandle(duration_seconds=None)
+
+
+def _offline_fallback_tts(text: str, play_audio: bool = True) -> TTSHandle:
+    if not play_audio:
+        return TTSHandle(duration_seconds=None)
+    if sys.platform == "darwin" and shutil.which("say"):
+        return MacSayTTS().speak(text, play_audio=True)
+    if shutil.which("espeak-ng") or shutil.which("espeak"):
+        return EspeakTTS().speak(text, play_audio=True)
+    return TTSHandle(duration_seconds=None)
+
+
 def _contains_telugu(text: str) -> bool:
     return any("\u0C00" <= ch <= "\u0C7F" for ch in text)
 
@@ -133,11 +164,11 @@ class SarvamTTS(TTSProvider):
         self.auto_detect_telugu = auto_detect_telugu
 
     def speak(self, text: str, play_audio: bool = True) -> TTSHandle:
-        if not self.api_key:
-            logger.warning("SarvamTTS configured without SARVAM_API_KEY; skipping audio synthesis")
-            return TTSHandle(duration_seconds=None)
-
         clean_text = text[:SARVAM_TTS_MAX_CHARS]
+        if not self.api_key:
+            logger.warning("SarvamTTS configured without SARVAM_API_KEY; falling back to offline TTS")
+            return _offline_fallback_tts(clean_text, play_audio=play_audio)
+
         if len(text) > SARVAM_TTS_MAX_CHARS:
             logger.warning("Truncated TTS input from %d to %d chars (Sarvam REST limit)", len(text), SARVAM_TTS_MAX_CHARS)
 
@@ -171,9 +202,7 @@ class SarvamTTS(TTSProvider):
             wav_bytes = base64.b64decode(audios[0])
         except Exception as exc:
             logger.warning("SarvamTTS API request failed: %s", exc)
-            if play_audio and sys.platform == "darwin":
-                return MacSayTTS().speak(clean_text, play_audio=True)
-            return TTSHandle(duration_seconds=None)
+            return _offline_fallback_tts(clean_text, play_audio=play_audio)
 
         duration = _wav_duration_seconds(wav_bytes)
         if not play_audio:
@@ -205,6 +234,8 @@ def create_tts_provider(provider_name: Optional[str] = None) -> TTSProvider:
     name = (provider_name or config.TTS_PROVIDER).lower().strip()
     if name in ("mac", "mac_say", "say"):
         return MacSayTTS()
+    if name in ("espeak", "espeak-ng", "local", "offline"):
+        return MacSayTTS() if (sys.platform == "darwin" and shutil.which("say")) else EspeakTTS()
     if name == "sarvam":
         return SarvamTTS()
     if name in ("null", "none", "silent"):

@@ -20,7 +20,7 @@ from controllers.chintu_controller.runtime_helpers import (
     process_chintu_command_queue,
     sync_chintu_status,
 )
-from controllers.chintu_controller.server import start_chintu_server
+from controllers.chintu_controller.server import set_active_reminder_scheduler, start_chintu_server
 from controllers.chintu_controller.wake_engine import ChintuStateMachine
 
 
@@ -44,6 +44,7 @@ class StandalonePlaygroundRuntime:
         self._face_pan_override: Optional[float] = None
 
         self.machine = self._make_machine(cold_startup=cold_startup)
+        set_active_reminder_scheduler(self.machine.reminder_scheduler)
         self.server = start_chintu_server(port=port, host=host) if start_server else None
         self._sync_status(self.machine._build_face_frame(0.0))
 

@@ -150,7 +150,7 @@
         <div class="row">
           <input id="weatherCityInput" type="text" value="New York" placeholder="Enter city (e.g. Tokyo, Hyderabad, London)" />
           <button type="button" class="primary" onclick="fetchLiveWeather()">Live Weather</button>
-          <button type="button" id="wxAmbientBtn" onclick="toggleWeatherAmbient()">Ambient: ON</button>
+          <button type="button" id="wxAmbientBtn" onclick="toggleWeatherAmbient()">Ambient: OFF</button>
           <button type="button" id="wxUnitBtn" onclick="toggleWeatherUnit()">Unit: °C</button>
           <button type="button" onclick="sendCmd({weather_clear:true})">Clear</button>
         </div>
@@ -164,6 +164,32 @@
           <button onclick="sendCmd({weather:'starry'})">🌙 Starry</button>
         </div>
         <div id="weatherMeta" class="sub" style="margin:0;">Weather: Off — pick a creative atmosphere or fetch live Open-Meteo weather.</div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <span style="font-size:13px;font-weight:600;">Reminders (Offline-First SQLite + Wall-Clock)</span>
+          <button type="button" id="remSpeakBtn" onclick="toggleReminderSpeak()" style="font-size:11px;padding:4px 8px;">Speak: OFF</button>
+        </div>
+        <form id="reminderForm" class="row">
+          <input id="remTitleInput" type="text" value="Drink water" placeholder="Reminder title (e.g. Drink water)" style="flex:2;min-width:150px;" />
+          <input id="remWhenInput" type="text" value="10s" placeholder="10s, 5m, 14:30, 5:30 pm" style="flex:1;min-width:110px;" />
+          <select id="remRecurInput" style="background:#0b0e14;color:var(--text);border:1px solid var(--border);border-radius:10px;padding:8px;font-size:13px;">
+            <option value="none">Once</option>
+            <option value="daily">Daily</option>
+            <option value="weekdays">Weekdays</option>
+            <option value="weekly">Weekly</option>
+          </select>
+          <button type="submit" class="primary">Add Reminder</button>
+        </form>
+        <div class="row">
+          <button type="button" onclick="quickReminder('Stretch break', 10)">+10s Test</button>
+          <button type="button" onclick="quickReminder('Check tea', 60)">+1m</button>
+          <button type="button" onclick="sendCmd({reminder_snooze:{delay_s:300}})">Snooze 5m</button>
+          <button type="button" onclick="sendCmd({reminder_dismiss:true})">Dismiss</button>
+        </div>
+        <div id="reminderMeta" class="sub" style="margin-bottom:8px;">No active reminders.</div>
+        <div id="reminderList" class="log" style="max-height:140px;">No pending reminders.</div>
       </div>
 
       <div class="card">
@@ -208,7 +234,7 @@
 
     let charging = false;
     let docked = true;
-    let wxAmbient = true;
+    let wxAmbient = false;
     let wxUnit = 'C';
     let previewMode = null;
     let lastWakeCount = 0;
@@ -249,15 +275,31 @@
       '4':['101','101','111','001','001'],'5':['111','100','111','001','111'],
       '6':['111','100','111','101','111'],'7':['111','001','001','010','010'],
       '8':['111','101','111','101','111'],'9':['111','101','111','001','111'],
-      '-':['000','000','111','000','000'],'C':['111','100','100','100','111'],
-      'F':['111','100','110','100','100'],' ':['000','000','000','000','000'],
+      'A':['010','101','111','101','101'],'B':['110','101','110','101','110'],
+      'C':['111','100','100','100','111'],'D':['110','101','101','101','110'],
+      'E':['111','100','110','100','111'],'F':['111','100','110','100','100'],
+      'G':['111','100','101','101','111'],'H':['101','101','111','101','101'],
+      'I':['111','010','010','010','111'],'J':['001','001','001','101','111'],
+      'K':['101','101','110','101','101'],'L':['100','100','100','100','111'],
+      'M':['101','111','111','101','101'],'N':['110','101','101','101','101'],
+      'O':['111','101','101','101','111'],'P':['111','101','111','100','100'],
+      'Q':['111','101','101','111','001'],'R':['111','101','110','101','101'],
+      'S':['011','100','010','001','110'],'s':['000','011','010','001','110'],
+      'T':['111','010','010','010','010'],
+      'U':['101','101','101','101','111'],'V':['101','101','101','101','010'],
+      'W':['101','101','111','111','101'],'X':['101','101','010','101','101'],
+      'Y':['101','101','010','010','010'],'Z':['111','001','010','100','111'],
+      '-':['000','000','111','000','000'],':':['000','010','000','010','000'],
+      '.':['000','000','000','000','010'],'!':['010','010','010','000','010'],
+      '/':['001','001','010','100','100'],' ':['000','000','000','000','000'],
     };
 
-    function drawPixelTextScreen(x, y, text, ps, color) {
+    function drawPixelTextScreen(x, y, text, ps, color, degreeUnits = true) {
       let cx = x;
       ctx.fillStyle = color;
-      for (const ch of String(text || '').toUpperCase()) {
-        if ((ch === 'C' || ch === 'F') && cx > x) {
+      for (const rawCh of String(text || '')) {
+        const ch = PIXEL_FONT_3X5[rawCh] ? rawCh : rawCh.toUpperCase();
+        if (degreeUnits && (ch === 'C' || ch === 'F') && cx > x) {
           ctx.fillRect(cx, y, ps * 0.9, ps * 0.9);
           cx += ps * 1.6;
         }
@@ -271,6 +313,30 @@
           cx += ps * 4.0;
         }
       }
+    }
+
+    function drawReminderBanner(f) {
+      if (!f.reminder_label) return;
+      const b = Math.max(0.65, f.brightness ?? 1.0);
+      const rawLabel = String(f.reminder_label).trim().slice(0, 24);
+      const label = Array.from(rawLabel, ch => (ch === 's' ? 's' : ch.toUpperCase())).join('');
+      const ringing = Boolean(f.reminder_ringing);
+      const ps = ringing ? 2.0 : 1.5;
+      const textW = Math.max(0, label.length * ps * 4.0 - ps);
+      const pillW = Math.min(410 - 28, textW + 34);
+      const pillH = ringing ? 24 : 19;
+      const pillX = (410 - pillW) / 2;
+      const pillY = 502 - pillH - 14;
+
+      ctx.fillStyle = rgbHex(ringing ? 0xFFD95A : 0x3D6878, b);
+      ctx.fillRect(pillX - 1.5, pillY - 1.5, pillW + 3, pillH + 3);
+      ctx.fillStyle = rgbHex(ringing ? 0x1A1405 : 0x0A151B, 1.0);
+      ctx.fillRect(pillX, pillY, pillW, pillH);
+      const dotSz = ringing ? 7 : 6;
+      ctx.fillStyle = rgbHex(ringing ? 0xFFD95A : 0xA8ECFF, b);
+      ctx.fillRect(pillX + 9, pillY + (pillH - dotSz) / 2, dotSz, dotSz);
+      const textCol = rgbHex(ringing ? 0xFFFFFF : 0xA8ECFF, b);
+      drawPixelTextScreen(pillX + 21, pillY + (pillH - ps * 5) / 2, label, ps, textCol, false);
     }
 
     function drawPixelHeart(cx, cy, alpha, b) {
@@ -937,6 +1003,10 @@
         ctx.fillRect(379, 23, 7, 2);
         ctx.fillRect(382, 25, 4, 3);
       }
+
+      if (f.reminder_label) {
+        drawReminderBanner(f);
+      }
     }
 
     function setCmdStatus(msg, isError = false) {
@@ -1010,6 +1080,128 @@
       sendCmd({ weather_unit: wxUnit });
     }
 
+    let remSpeak = false;
+    let lastSpokenReminderId = '';
+    const REM_CACHE_KEY = 'chintu_playground_reminders_v1';
+
+    function toggleReminderSpeak() {
+      remSpeak = !remSpeak;
+      document.getElementById('remSpeakBtn').textContent = `Speak: ${remSpeak ? 'ON' : 'OFF'}`;
+    }
+
+    function speakOfflineBrowser(text) {
+      if (!remSpeak || !('speechSynthesis' in window) || !text) return;
+      try {
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+      } catch (e) {}
+    }
+
+    function parseWhenToPayload(title, whenRaw, recurrence) {
+      const w = String(whenRaw || '').trim().toLowerCase();
+      const rel = w.match(/^(\d+(?:\.\d+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?$/);
+      if (rel) {
+        const qty = parseFloat(rel[1]);
+        const u = rel[2] || 's';
+        const mult = u.startsWith('h') ? 3600 : (u.startsWith('m') ? 60 : 1);
+        return { title, in_s: Math.max(1, qty * mult), recurrence, source: 'playground' };
+      }
+      const hasPrep = /^(in|at|for|tomorrow|today|tonight|every)\b/.test(w);
+      const whenExpr = hasPrep ? whenRaw.trim() : `at ${whenRaw.trim()}`;
+      const recExpr = recurrence !== 'none' ? ` every ${recurrence === 'daily' ? 'day' : recurrence}` : '';
+      return { phrase: `remind me ${whenExpr}${recExpr} to ${title}`, source: 'playground' };
+    }
+
+    async function createReminderApi(payload) {
+      try {
+        const res = await fetch('/reminders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setCmdStatus(data.error || `Reminder error (HTTP ${res.status})`, true);
+          return;
+        }
+        setCmdStatus(data.speech || `Added reminder: ${data.reminder ? data.reminder.title : ''}`, false);
+        renderReminderPanel(data);
+      } catch (err) {
+        setCmdStatus('Offline cache only — backend server unreachable.', true);
+      }
+    }
+
+    function quickReminder(title, in_s) {
+      createReminderApi({ title, in_s, recurrence: 'none', source: 'playground' });
+    }
+
+    async function reminderAction(id, action, delay_s) {
+      try {
+        const method = action === 'cancel' ? 'DELETE' : 'PATCH';
+        const res = await fetch(`/reminders/${encodeURIComponent(id)}`, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: method === 'PATCH' ? JSON.stringify({ action, delay_s }) : undefined,
+        });
+        if (res.ok) {
+          const data = await res.json();
+          renderReminderPanel(data);
+        }
+      } catch (e) {}
+    }
+
+    document.getElementById('reminderForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const title = (document.getElementById('remTitleInput').value || '').trim() || 'Reminder';
+      const whenRaw = (document.getElementById('remWhenInput').value || '').trim() || '10s';
+      const recurrence = document.getElementById('remRecurInput').value || 'none';
+      createReminderApi(parseWhenToPayload(title, whenRaw, recurrence));
+    });
+
+    function formatRemCountdown(sec) {
+      if (sec <= 0) return 'DUE';
+      if (sec < 60) return `${Math.ceil(sec)}s`;
+      if (sec < 3600) return `${Math.floor(sec / 60)}m ${Math.floor(sec % 60)}s`;
+      return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
+    }
+
+    function renderReminderPanel(s) {
+      const metaEl = document.getElementById('reminderMeta');
+      const listEl = document.getElementById('reminderList');
+      if (!metaEl || !listEl) return;
+      const items = Array.isArray(s.reminders) ? s.reminders : [];
+      try { localStorage.setItem(REM_CACHE_KEY, JSON.stringify(items)); } catch (e) {}
+
+      if (s.active_reminder) {
+        metaEl.textContent = `🔔 RINGING: ${s.active_reminder.title} (tap Chintu head or click Dismiss)`;
+        metaEl.style.color = '#ffd95a';
+        if (lastSpokenReminderId !== s.active_reminder.id) {
+          lastSpokenReminderId = s.active_reminder.id;
+          speakOfflineBrowser(`Reminder: ${s.active_reminder.title}`);
+        }
+      } else {
+        lastSpokenReminderId = '';
+        metaEl.style.color = '';
+        metaEl.textContent = s.last_reminder_reply || (items.length ? `${items.length} active reminder(s)` : 'No active reminders.');
+      }
+
+      if (!items.length) {
+        listEl.textContent = 'No pending reminders.';
+        return;
+      }
+      listEl.innerHTML = items.map(r => {
+        const badge = r.status === 'ringing' ? '🔔 RINGING' : formatRemCountdown(r.remaining_s);
+        const rec = r.recurrence && r.recurrence !== 'none' ? ` [${r.recurrence}]` : '';
+        return `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:3px 0;border-bottom:1px solid #1c2433;">`
+          + `<span><strong>${String(r.title).replace(/</g,'&lt;')}</strong>${rec} · <span style="color:#8ec9db;">${badge}</span></span>`
+          + `<span style="display:flex;gap:4px;">`
+          + `<button type="button" onclick="reminderAction('${r.id}','snooze',300)" style="padding:2px 6px;font-size:11px;">+5m</button>`
+          + `<button type="button" onclick="reminderAction('${r.id}','dismiss')" style="padding:2px 6px;font-size:11px;">Done</button>`
+          + `<button type="button" onclick="reminderAction('${r.id}','cancel')" style="padding:2px 6px;font-size:11px;">✕</button>`
+          + `</span></div>`;
+      }).join('');
+    }
+
     function previewState(name) { previewMode = name; }
     function clearPreview() { previewMode = null; }
 
@@ -1062,6 +1254,7 @@
           const wakeStr = s.last_wake_duration_s ? `${s.last_wake_duration_s.toFixed(2)}s` : '—';
           const alarmStr = (s.alarm_remaining_s !== null && s.alarm_remaining_s !== undefined) ? ` · ⏰ ${s.alarm_remaining_s.toFixed(1)}s` : '';
           document.getElementById('mWake').textContent = wakeStr + alarmStr;
+          renderReminderPanel(s);
           if (typeof s.weather_ambient === 'boolean') {
             wxAmbient = s.weather_ambient;
             document.getElementById('wxAmbientBtn').textContent = `Ambient: ${wxAmbient ? 'ON' : 'OFF'}`;
@@ -1091,6 +1284,10 @@
       } catch (e) {
         // Offline / standalone preview fallback
         drawFrame(getPreviewFrame(previewMode || 'sleep', performance.now() / 1000));
+        try {
+          const cached = JSON.parse(localStorage.getItem(REM_CACHE_KEY) || '[]');
+          if (Array.isArray(cached) && cached.length) renderReminderPanel({ reminders: cached, last_reminder_reply: 'Offline cache (server stopped)' });
+        } catch (err) {}
       }
       requestAnimationFrame(poll);
     }

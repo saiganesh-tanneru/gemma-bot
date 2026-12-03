@@ -3,7 +3,9 @@
 from dataclasses import dataclass
 import math
 import re
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from reminders.parser import parse_reminder_command
 
 
 # Physical MG90S gimbal limits vs wake ritual envelope
@@ -321,6 +323,12 @@ class LocalWakeWordDetector:
         return None
 
     @classmethod
+    def extract_reminder_command(cls, phrase: str) -> Optional[Dict[str, Any]]:
+        if not phrase:
+            return None
+        return parse_reminder_command(phrase)
+
+    @classmethod
     def classify_text(cls, phrase: str) -> Optional[str]:
         if not phrase:
             return None
@@ -339,6 +347,9 @@ class LocalWakeWordDetector:
             return "set_alarm"
         if cls._ALARM_RING_RE.search(text):
             return "ring_alarm"
+        rem = parse_reminder_command(text)
+        if rem is not None:
+            return str(rem["action"])
         if cls._WEATHER_CLEAR_RE.search(text):
             return "weather_clear"
         if cls._WEATHER_LIVE_RE.search(text) or re.fullmatch(r"weather", text, re.IGNORECASE):

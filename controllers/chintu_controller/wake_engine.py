@@ -3,8 +3,12 @@
 from dataclasses import dataclass, field
 from enum import Enum
 import math
+import os
 import random
-from typing import Callable, Dict, List, Optional, Tuple
+import sys
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from reminders import ReminderRecord, ReminderScheduler, ReminderStore, format_due_human
 
 from controllers.chintu_controller.audio_cues import AudioCuePlayer, NullAudioCuePlayer
 from controllers.chintu_controller.face_renderer import FaceFrameState
@@ -144,6 +148,7 @@ class ChintuStateMachine:
         rng: Optional[random.Random] = None,
         cold_startup: bool = True,
         weather_service: Optional[WeatherService] = None,
+        reminder_scheduler: Optional[ReminderScheduler] = None,
     ) -> None:
         self.rng = rng or random.Random(42)
         self.audio = audio_player or NullAudioCuePlayer()
@@ -204,12 +209,24 @@ class ChintuStateMachine:
         self._kicked_off_phase: int = 0
         self._alarm_bell_until_s: float = -1.0
 
-        # Weather state & ambient overlay
+        # Weather state & optional ambient overlay (on-demand transient show by default)
         self.weather_service: WeatherService = weather_service or WeatherService()
         self.weather_snapshot: Optional[WeatherSnapshot] = None
-        self.weather_ambient: bool = True
+        self.weather_ambient: bool = False
         self.weather_unit: str = "C"
         self.weather_error: Optional[str] = None
+
+        # Offline-capable persistent reminder scheduler
+        if reminder_scheduler is not None:
+            self.reminder_scheduler: ReminderScheduler = reminder_scheduler
+        else:
+            in_pytest = "pytest" in sys.modules or bool(os.getenv("PYTEST_CURRENT_TEST"))
+            default_store = ReminderStore(db_path=":memory:") if in_pytest else ReminderStore()
+            self.reminder_scheduler = ReminderScheduler(store=default_store)
+        self._active_reminder_id: Optional[str] = None
+        self._active_reminder_title: str = ""
+        self._pending_wake_reminder: Optional[ReminderRecord] = None
+        self.last_reminder_reply: str = ""
 
         # Drowsy progression
         self._drowsy_yawn_started: bool = False
@@ -315,6 +332,8 @@ class ChintuStateMachine:
             return True
         if kind == "ring_alarm":
             return self.trigger_alarm()
+        if kind in ("reminder_create", "reminder_list", "reminder_cancel", "reminder_snooze", "reminder_dismiss"):
+            return self.handle_reminder_phrase(phrase)
         if kind == "weather_clear":
             self.clear_weather()
             return True
@@ -407,6 +426,154 @@ class ChintuStateMachine:
     def schedule_alarm(self, fire_at_s: float) -> None:
         self._next_alarm_s = float(fire_at_s)
 
+    # ------------------------------------------------------------------
+    # Persistent Offline Reminders
+    # ------------------------------------------------------------------
+
+    def create_reminder(
+        self,
+        title: str,
+        in_s: Optional[float] = None,
+        due_at: Optional[float] = None,
+        recurrence: str = "none",
+        source: str = "playground",
+    ) -> ReminderRecord:
+        rec = self.reminder_scheduler.create(
+            title=title,
+            in_s=in_s,
+            due_at=due_at,
+            recurrence=recurrence,
+            source=source,
+        )
+        now = float(self.reminder_scheduler.now_fn())
+        self.last_reminder_reply = f"Reminder set: {rec.title} ({format_due_human(rec.effective_due_at, now_ts=now)})."
+        if self.state == ChintuState.IDLE_AWAKE:
+            self._emit_tag(mood="HAPPY", gesture="nod")
+        return rec
+
+    def handle_reminder_phrase(self, phrase: str, source: str = "phrase") -> bool:
+        res = self.reminder_scheduler.execute_phrase(phrase, source=source)
+        if res is None:
+            return False
+        self.last_reminder_reply = str(res.get("speech") or "")
+        action = res.get("action")
+        if action in ("reminder_dismiss", "reminder_snooze"):
+            self._clear_active_reminder_ring()
+        if self.state == ChintuState.IDLE_AWAKE:
+            mood = str(res.get("mood") or "HAPPY")
+            gesture = str(res.get("gesture") or "nod")
+            self._emit_tag(mood=mood, gesture=gesture)
+            if action == "reminder_create":
+                self.audio.play_reaction_chirp("adjusted_ok", now_s=self.now_s)
+        return True
+
+    def _clear_active_reminder_ring(self) -> None:
+        self._active_reminder_id = None
+        self._active_reminder_title = ""
+        if self._reaction_kind == "reminder_ring":
+            self._reaction_until_s = -1.0
+            self._reaction_shiver = False
+            self._reaction_kind = None
+            self._alarm_bell_until_s = -1.0
+
+    def sync_active_reminder_state(self) -> None:
+        """Reconciles in-memory ringing state with ReminderStore after external HTTP edits."""
+        if self._active_reminder_id is not None:
+            rec = self.reminder_scheduler.store.get(self._active_reminder_id)
+            if rec is None or rec.status != "ringing":
+                self._clear_active_reminder_ring()
+
+    def dismiss_active_reminder(self, reminder_id: Optional[str] = None) -> Optional[ReminderRecord]:
+        target_id = reminder_id or self._active_reminder_id
+        updated = self.reminder_scheduler.dismiss(target_id)
+        if updated is not None:
+            self.last_reminder_reply = f"Dismissed: {updated.title}."
+        if target_id == self._active_reminder_id or reminder_id is None:
+            self._clear_active_reminder_ring()
+        if self.state == ChintuState.IDLE_AWAKE and updated is not None:
+            self.audio.play_reaction_chirp("adjusted_ok", now_s=self.now_s)
+            self._emit_tag(mood="HAPPY", gesture="nod")
+        return updated
+
+    def snooze_active_reminder(
+        self,
+        reminder_id: Optional[str] = None,
+        delay_s: float = 300.0,
+    ) -> Optional[ReminderRecord]:
+        target_id = reminder_id or self._active_reminder_id
+        updated = self.reminder_scheduler.snooze(target_id, delay_s=delay_s)
+        if updated is not None:
+            now = float(self.reminder_scheduler.now_fn())
+            self.last_reminder_reply = (
+                f"Snoozed {updated.title} ({format_due_human(updated.effective_due_at, now_ts=now)})."
+            )
+        if target_id == self._active_reminder_id or reminder_id is None:
+            self._clear_active_reminder_ring()
+        if self.state == ChintuState.IDLE_AWAKE and updated is not None:
+            self.audio.play_reaction_chirp("adjust_blip", now_s=self.now_s)
+            self._emit_tag(mood="WINK", gesture="nod")
+        return updated
+
+    def cancel_reminder(self, reminder_id: str) -> Optional[ReminderRecord]:
+        updated = self.reminder_scheduler.cancel(reminder_id)
+        if reminder_id == self._active_reminder_id:
+            self._clear_active_reminder_ring()
+        if updated is not None:
+            self.last_reminder_reply = f"Cancelled: {updated.title}."
+        return updated
+
+    def reminder_status_snapshot(self) -> Dict[str, Any]:
+        snap = self.reminder_scheduler.status_snapshot()
+        snap["last_reminder_reply"] = self.last_reminder_reply
+        return snap
+
+    def _trigger_reminder_ring(self, rec: ReminderRecord) -> bool:
+        self._active_reminder_id = rec.id
+        self._active_reminder_title = rec.title
+        self.last_reminder_reply = f"Reminder: {rec.title}"
+        if self.state in WAKE_STATES:
+            self._pending_wake_reminder = rec
+            return False
+        if self.state in SLEEP_STATES or self.state == ChintuState.DROWSY:
+            self._pending_wake_reminder = rec
+            self._alarm_bell_until_s = self.now_s + 1.2
+            return self._start_wake_ritual("reminder")
+
+        self.last_interaction_s = self.now_s
+        self.meters.boredom = 0.0
+        self._reaction_started_s = self.now_s
+        self._reaction_until_s = self.now_s + 5.0
+        self._reaction_mood = "SURPRISED"
+        self._reaction_gesture = "perk_up"
+        self._reaction_gaze = (-0.4, -0.35)
+        self._reaction_heart = False
+        self._reaction_sparkles = True
+        self._reaction_happy_arcs = False
+        self._reaction_shiver = True
+        self._reaction_kind = "reminder_ring"
+        self._kicked_off_phase = 1
+        self._alarm_bell_until_s = self.now_s + 5.0
+        self.audio.play_reaction_chirp("reminder_chime", now_s=self.now_s)
+        self._emit_tag(mood="SURPRISED", gesture="perk_up")
+        if self.dock.is_docked():
+            self.servos.move_to(-10.0, 6.0, 0.3, now_s=self.now_s, wake_limits=True)
+        return True
+
+    def _current_reminder_banner(self) -> Tuple[str, bool]:
+        if self._active_reminder_id and self._active_reminder_title:
+            return self._active_reminder_title, True
+        ringing = self.reminder_scheduler.active_ringing()
+        if ringing is not None:
+            self._active_reminder_id = ringing.id
+            self._active_reminder_title = ringing.title
+            return ringing.title, True
+        nxt = self.reminder_scheduler.next_pending()
+        if nxt is not None:
+            rem_s = nxt.remaining_seconds(now_ts=float(self.reminder_scheduler.now_fn()))
+            if 0.0 < rem_s <= 60.0:
+                return f"{int(math.ceil(rem_s))}s {nxt.title[:16]}", False
+        return "", False
+
     def handle_raw_touch(self, pressed: bool) -> bool:
         """Processes raw capacitive/bumper touch state with debounce."""
         fired, rapid = self.touch_debouncer.update(pressed, self.now_s)
@@ -424,6 +591,13 @@ class ChintuStateMachine:
             return False
 
         # IDLE_AWAKE reactions
+        if self._active_reminder_id is not None:
+            if is_rapid:
+                self.snooze_active_reminder(delay_s=300.0)
+            else:
+                self.dismiss_active_reminder()
+            return True
+
         self.last_interaction_s = self.now_s
         self.meters.boredom = 0.0
         if is_rapid:
@@ -726,6 +900,10 @@ class ChintuStateMachine:
             self._next_alarm_s = None
             self.trigger_alarm()
 
+        # 2a. Wall-clock persistent reminders check
+        for due_rec in self.reminder_scheduler.tick():
+            self._trigger_reminder_ring(due_rec)
+
         # 2b. Non-blocking live weather poll
         wx_snap, wx_err = self.weather_service.poll_result()
         if wx_snap is not None:
@@ -842,6 +1020,10 @@ class ChintuStateMachine:
                 self.last_interaction_s = self.now_s
                 self.blink_engine.enabled = True
                 self._enter_state(ChintuState.IDLE_AWAKE)
+                if self._pending_wake_reminder is not None:
+                    pending = self._pending_wake_reminder
+                    self._pending_wake_reminder = None
+                    self._trigger_reminder_ring(pending)
 
         elif self.state == ChintuState.IDLE_AWAKE:
             # Energy drain (~4 h = 14400 s, 2x while speaking/reacting)
@@ -1235,6 +1417,43 @@ class ChintuStateMachine:
                     self._reaction_happy_arcs = u < 0.42
                     self._reaction_sparkles = 0.42 <= u < 0.85
                     self._reaction_heart = u < 0.85
+            elif self._reaction_shiver and self._reaction_kind == "reminder_ring":
+                rel = self.now_s - self._reaction_started_s
+                if rel >= 1.40 and self._kicked_off_phase < 2:
+                    self._kicked_off_phase = 2
+                    self._reaction_mood = "HAPPY"
+                    self._reaction_gesture = "bounce"
+                    self.audio.play_reaction_chirp("reminder_chime", now_s=self.now_s)
+                    self._emit_tag(mood="HAPPY", gesture="bounce")
+                    if self.dock.is_docked():
+                        self.servos.move_to(0.0, 5.0, 0.3, now_s=self.now_s, wake_limits=True)
+                elif rel >= 3.20 and self._kicked_off_phase < 3:
+                    self._kicked_off_phase = 3
+                    self._reaction_mood = "WINK"
+                    self._reaction_gesture = "nod"
+                    self.audio.play_reaction_chirp("adjusted_ok", now_s=self.now_s)
+                    self._emit_tag(mood="WINK", gesture="nod")
+                    if self.dock.is_docked():
+                        self.servos.move_to(0.0, -3.0, 0.3, now_s=self.now_s, wake_limits=True)
+
+                if rel < 1.40:
+                    eye_scale = 1.14
+                    gaze_x = -0.35
+                    gaze_y = -0.30
+                    bob_y = -1.2 * abs(math.sin(rel * 10.0))
+                elif rel < 3.20:
+                    u = rel - 1.40
+                    bob_y = -2.0 * abs(math.sin(u * 8.0))
+                    gaze_x = 0.0
+                    gaze_y = 0.0
+                    self._reaction_sparkles = True
+                else:
+                    u = rel - 3.20
+                    bob_y = breath
+                    gaze_x = 0.0
+                    gaze_y = 0.0
+                    self._reaction_sparkles = False
+                    self._reaction_heart = u < 1.20
             elif self._reaction_shiver and self._reaction_kind == "alarm_reminder":
                 rel = self.now_s - self._reaction_started_s
                 if rel >= 1.25 and self._kicked_off_phase < 2:
@@ -1344,6 +1563,7 @@ class ChintuStateMachine:
                     gaze_x = 0.0
                     gaze_y = 0.0
                     reaction_blink = abs(math.sin(u * math.pi / 0.22)) if u < 0.44 else 0.0
+            rem_label, rem_ringing = self._current_reminder_banner()
             return FaceFrameState(
                 face_mode=wx_face_mode,
                 mood=self._reaction_mood,
@@ -1362,7 +1582,7 @@ class ChintuStateMachine:
                 heart_alpha=1.0 if self._reaction_heart else 0.0,
                 sweat_alpha=sweat_alpha,
                 alert_alpha=alert_alpha,
-                bell_alpha=1.0 if self.now_s < self._alarm_bell_until_s else 0.0,
+                bell_alpha=1.0 if (self.now_s < self._alarm_bell_until_s or rem_ringing) else 0.0,
                 zzz_phase=wx_zzz_phase,
                 talk_open=talk_open,
                 talk_width=talk_width,
@@ -1378,6 +1598,8 @@ class ChintuStateMachine:
                 umbrella_alpha=umbrella_alpha,
                 blanket_alpha=blanket_alpha,
                 jacket_alpha=jacket_alpha,
+                reminder_label=rem_label,
+                reminder_ringing=rem_ringing,
             )
         self.is_speaking = False
         self._reaction_shiver = False
@@ -1386,6 +1608,7 @@ class ChintuStateMachine:
         self._reaction_sparkles = False
         self._reaction_heart = False
 
+        rem_label, rem_ringing = self._current_reminder_banner()
         eye_open = 0.65 if self.current_mood == "SLEEPY" else 1.0
         return FaceFrameState(
             face_mode="content_idle",
@@ -1395,11 +1618,15 @@ class ChintuStateMachine:
             face_bob_y=breath,
             smile_amount=0.35,
             blink_progress=blink,
+            bell_alpha=1.0 if rem_ringing else 0.0,
+            dizzy_phase=self.now_s,
             weather_condition=active_wx_cond,
             weather_intensity=active_wx_intensity,
             weather_phase=self.now_s,
             weather_flash=0.0,
             weather_temp_label=active_wx_temp,
+            reminder_label=rem_label,
+            reminder_ringing=rem_ringing,
         )
 
     def _step_weather_reaction(
@@ -1733,13 +1960,21 @@ class ChintuStateMachine:
                     l_open, r_open = 0.0, 0.0
                     face_mode = "sleep"
                 reaction_blink = 0.0
-            else:
+            elif rel < 5.30:
                 # Snuggled under the blanket with gentle breathing & Zzz
-                blanket_alpha = 1.0 if rel < 5.30 else max(0.0, 1.0 - (rel - 5.30) / 0.50)
+                blanket_alpha = 1.0
                 face_mode = "sleep"
                 l_open, r_open = 0.0, 0.0
                 bob_y = math.sin((rel - 3.45) * 2.2) * 0.8
                 zzz_phase = ((rel - 3.45) % 1.9) / 1.9
+                reaction_blink = 0.0
+            else:
+                # Smoothly uncover and open eyes into calm NEUTRAL expression
+                u_end = (rel - 5.30) / 0.50
+                blanket_alpha = max(0.0, 1.0 - u_end)
+                op = min(1.0, u_end / 0.55)
+                l_open, r_open = op, op
+                gaze_x, gaze_y = 0.0, 0.0
                 reaction_blink = 0.0
 
         return (

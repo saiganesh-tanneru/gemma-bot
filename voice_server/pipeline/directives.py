@@ -12,7 +12,8 @@ from intent_parser import (
 )
 
 _TAG_RE = re.compile(r"\[BOT:\s*([^\]]+)\]\s*", re.IGNORECASE)
-_KV_RE = re.compile(r"([a-z_]+)\s*=\s*([a-zA-Z0-9_]+)")
+_REM_TAG_RE = re.compile(r"\[REMINDER:\s*([^\]]+)\]\s*", re.IGNORECASE)
+_KV_RE = re.compile(r'([a-z_]+)\s*=\s*(?:"([^"]*)"|([a-zA-Z0-9_.:+-]+))')
 
 
 def validate_directive_fields(raw_fields: Dict[str, str]) -> Dict[str, Any]:
@@ -58,6 +59,7 @@ class DirectiveTagExtractor:
         self._max_header_chars = max_header_chars
         self.resolved = False
         self.directives: Dict[str, Any] = {}
+        self.reminder_directives: list = []
         self._dirty = False
 
     def has_new_directives(self) -> bool:
@@ -82,28 +84,31 @@ class DirectiveTagExtractor:
                 self._buffer = self._buffer[idx:]
 
             # Buffer now starts with '['
-            if len(self._buffer) < 5:
-                if not "[BOT:".startswith(self._buffer.upper()):
-                    output_parts.append(self._buffer[0])
-                    self._buffer = self._buffer[1:]
-                    continue
+            is_bot = self._buffer[:5].upper().startswith("[BOT:")
+            is_rem = self._buffer[:10].upper().startswith("[REMINDER:")
+            if len(self._buffer) < 5 and "[BOT:".startswith(self._buffer.upper()):
+                break
+            if len(self._buffer) < 10 and "[REMINDER:".startswith(self._buffer.upper()):
                 break
 
-            if not self._buffer[:5].upper().startswith("[BOT:"):
+            if not (is_bot or is_rem):
                 output_parts.append(self._buffer[0])
                 self._buffer = self._buffer[1:]
                 continue
 
             close_idx = self._buffer.find("]")
             if close_idx != -1:
-                match = _TAG_RE.match(self._buffer)
+                match = _TAG_RE.match(self._buffer) if is_bot else _REM_TAG_RE.match(self._buffer)
                 if match:
                     raw_body = match.group(1)
-                    raw_fields = {k: v for k, v in _KV_RE.findall(raw_body)}
-                    validated = validate_directive_fields(raw_fields)
-                    if validated:
-                        self.directives.update(validated)
-                        self._dirty = True
+                    raw_fields = {k: (q if q != "" else u) for k, q, u in _KV_RE.findall(raw_body)}
+                    if is_bot:
+                        validated = validate_directive_fields(raw_fields)
+                        if validated:
+                            self.directives.update(validated)
+                            self._dirty = True
+                    else:
+                        self.reminder_directives.append(raw_fields)
                     self.resolved = True
                     self._buffer = self._buffer[match.end() :]
                     continue
@@ -122,8 +127,9 @@ class DirectiveTagExtractor:
     def flush(self) -> str:
         if not self._buffer:
             return ""
-        # Strip any incomplete trailing [BOT:... tag
-        if self._buffer.upper().startswith("[BOT:"):
+        # Strip any incomplete trailing [BOT:... or [REMINDER:... tag
+        upper = self._buffer.upper()
+        if upper.startswith("[BOT:") or upper.startswith("[REMINDER:"):
             self._buffer = ""
             return ""
         out = self._buffer

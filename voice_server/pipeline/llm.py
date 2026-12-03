@@ -6,8 +6,25 @@ from typing import AsyncGenerator, Dict, List, Optional
 import httpx
 
 import config
+from intent_parser import parse_keyword_intent
 
 logger = logging.getLogger(__name__)
+
+
+def build_offline_llm_fallback(messages: List[Dict[str, str]]) -> str:
+    """Deterministic offline reply when Sarvam AI is unreachable or unconfigured."""
+    last_user = ""
+    for msg in reversed(messages):
+        if msg.get("role") == "user":
+            last_user = str(msg.get("content") or "").strip()
+            break
+    if last_user:
+        parsed = parse_keyword_intent(last_user)
+        if parsed.get("speech"):
+            mood = parsed.get("mood") or "HAPPY"
+            gesture = parsed.get("gesture") or "nod"
+            return f"[BOT: mood={mood} gesture={gesture}] {parsed['speech']}"
+    return "[BOT: mood=NEUTRAL gesture=nod] I am in offline mode right now, but I can still set, list, snooze, or cancel your reminders."
 
 
 class SarvamStreamingClient:
@@ -31,8 +48,8 @@ class SarvamStreamingClient:
 
     @staticmethod
     def clean_voice_text(text: str) -> str:
-        """Strip [BOT: ...] tags, markdown, code blocks, and <think> tags for natural TTS playback."""
-        text = re.sub(r"\[BOT:[^\]]*\]?", "", text, flags=re.IGNORECASE)
+        """Strip [BOT: ...] / [REMINDER: ...] tags, markdown, code blocks, and <think> tags for natural TTS playback."""
+        text = re.sub(r"\[(?:BOT|REMINDER):[^\]]*\]?", "", text, flags=re.IGNORECASE)
         text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
         text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
         text = re.sub(r"`([^`]+)`", r"\1", text)
@@ -48,8 +65,8 @@ class SarvamStreamingClient:
     ) -> AsyncGenerator[str, None]:
         """Streams tokens from Sarvam Chat Completions SSE endpoint."""
         if not self.api_key:
-            logger.warning("SARVAM_API_KEY is not configured; cannot stream response.")
-            yield "Please set your SARVAM API key in the environment to talk with me."
+            logger.warning("SARVAM_API_KEY is not configured; using offline fallback responder.")
+            yield build_offline_llm_fallback(messages)
             return
 
         payload = {
@@ -92,7 +109,7 @@ class SarvamStreamingClient:
                         continue
         except httpx.HTTPStatusError as exc:
             logger.error("Sarvam LLM HTTP error %s: %s", exc.response.status_code, exc)
-            yield "I encountered a communication error with Sarvam AI."
+            yield build_offline_llm_fallback(messages)
         except Exception as exc:
-            logger.error("Sarvam LLM stream exception: %s", exc)
-            raise
+            logger.warning("Sarvam LLM unreachable (%s); switching to offline fallback responder.", exc)
+            yield build_offline_llm_fallback(messages)

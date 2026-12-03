@@ -15,9 +15,25 @@ from controllers.chintu_controller.audio_cues import (
     synthesize_sfx_wav,
     synthesize_stir_chirp_wav,
 )
+from reminders import ReminderScheduler
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _PLAYGROUND_HTML_PATH = Path(__file__).resolve().parent / "playground.html"
+
+_ACTIVE_REMINDER_SCHEDULER: Optional[ReminderScheduler] = None
+
+
+def set_active_reminder_scheduler(scheduler: Optional[ReminderScheduler]) -> None:
+    """Binds the live ReminderScheduler so /reminders HTTP endpoints share state with the loop."""
+    global _ACTIVE_REMINDER_SCHEDULER
+    _ACTIVE_REMINDER_SCHEDULER = scheduler
+
+
+def get_active_reminder_scheduler() -> ReminderScheduler:
+    global _ACTIVE_REMINDER_SCHEDULER
+    if _ACTIVE_REMINDER_SCHEDULER is None:
+        _ACTIVE_REMINDER_SCHEDULER = ReminderScheduler()
+    return _ACTIVE_REMINDER_SCHEDULER
 
 CHINTU_COMMAND_QUEUE: "queue.Queue[Dict[str, Any]]" = queue.Queue()
 CHINTU_STATUS: Dict[str, Any] = {
@@ -40,10 +56,14 @@ CHINTU_STATUS: Dict[str, Any] = {
     "host_audio": False,
     "last_audio_cue": None,
     "weather": None,
-    "weather_ambient": True,
+    "weather_ambient": False,
     "weather_unit": "C",
     "weather_fetching": False,
     "weather_error": None,
+    "active_reminder": None,
+    "next_reminder": None,
+    "reminders": [],
+    "last_reminder_reply": "",
     "tag_log": [],
     "frame": {},
 }
@@ -118,9 +138,70 @@ class ChintuRequestHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, dict(CHINTU_STATUS))
             return
 
+        if self.path == "/reminders":
+            if not self._check_auth():
+                return
+            sched = get_active_reminder_scheduler()
+            self._send_json(200, sched.status_snapshot())
+            return
+
         self._send_bytes(200, "text/plain; charset=utf-8", b"Chintu by Sarworks Controller Active\n")
 
+    def _read_json_body(self) -> Optional[Dict[str, Any]]:
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            self._send_json(400, {"error": "Missing Content-Length header"})
+            return None
+        try:
+            content_length = int(raw_len)
+        except ValueError:
+            self._send_json(400, {"error": "Invalid Content-Length header"})
+            return None
+        if content_length < 0:
+            self._send_json(400, {"error": "Negative Content-Length header"})
+            return None
+        max_bytes = getattr(self.server, "max_body_bytes", 16384)
+        if content_length > max_bytes:
+            self._send_json(413, {"error": f"Payload exceeds {max_bytes} byte limit"})
+            return None
+
+        body = self.rfile.read(content_length).decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(body) if body.strip() else {}
+            if not isinstance(parsed, dict):
+                raise ValueError("Payload must be a JSON object")
+            return parsed
+        except Exception as exc:
+            self._send_json(400, {"error": str(exc)})
+            return None
+
     def do_POST(self):
+        if self.path == "/reminders":
+            if not self._check_auth():
+                return
+            parsed = self._read_json_body()
+            if parsed is None:
+                return
+            sched = get_active_reminder_scheduler()
+            if parsed.get("phrase"):
+                res = sched.execute_phrase(str(parsed["phrase"]), source=str(parsed.get("source") or "playground"))
+                if res is None:
+                    self._send_json(400, {"error": "Could not parse reminder phrase"})
+                    return
+                CHINTU_COMMAND_QUEUE.put({"reminder_sync": True, "last_reminder_reply": res.get("speech", "")})
+                self._send_json(201, {**res, **sched.status_snapshot()})
+                return
+
+            title = str(parsed.get("title") or "Reminder").strip()
+            in_s = float(parsed["in_s"]) if parsed.get("in_s") is not None else None
+            due_at = float(parsed["due_at"]) if parsed.get("due_at") is not None else None
+            recurrence = str(parsed.get("recurrence") or "none")
+            source = str(parsed.get("source") or "playground")
+            rec = sched.create(title=title, in_s=in_s, due_at=due_at, recurrence=recurrence, source=source)
+            CHINTU_COMMAND_QUEUE.put({"reminder_sync": True, "last_reminder_reply": f"Reminder set: {rec.title}."})
+            self._send_json(201, {"reminder": rec.to_dict(now_ts=sched.now_fn()), **sched.status_snapshot()})
+            return
+
         if self.path != "/command":
             self.send_response(404)
             self.end_headers()
@@ -128,34 +209,55 @@ class ChintuRequestHandler(http.server.BaseHTTPRequestHandler):
         if not self._check_auth():
             return
 
-        raw_len = self.headers.get("Content-Length")
-        if raw_len is None:
-            self._send_json(400, {"error": "Missing Content-Length header"})
-            return
-        try:
-            content_length = int(raw_len)
-        except ValueError:
-            self._send_json(400, {"error": "Invalid Content-Length header"})
-            return
-        if content_length < 0:
-            self._send_json(400, {"error": "Negative Content-Length header"})
-            return
-        max_bytes = getattr(self.server, "max_body_bytes", 16384)
-        if content_length > max_bytes:
-            self._send_json(413, {"error": f"Payload exceeds {max_bytes} byte limit"})
-            return
-
-        body = self.rfile.read(content_length).decode("utf-8", errors="replace")
-        try:
-            parsed = json.loads(body)
-            if not isinstance(parsed, dict):
-                raise ValueError("Command payload must be a JSON object")
-        except Exception as exc:
-            self._send_json(400, {"error": str(exc)})
+        parsed = self._read_json_body()
+        if parsed is None:
             return
 
         CHINTU_COMMAND_QUEUE.put(parsed)
         self._send_json(200, {"status": "received", "command": parsed})
+
+    def do_PATCH(self):
+        if not self.path.startswith("/reminders/"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        if not self._check_auth():
+            return
+        rid = self.path[len("/reminders/") :].strip("/")
+        parsed = self._read_json_body()
+        if parsed is None:
+            return
+        sched = get_active_reminder_scheduler()
+        action = str(parsed.get("action") or "dismiss").lower().strip()
+        if action == "snooze":
+            delay_s = float(parsed.get("delay_s") or parsed.get("snooze_s") or 300.0)
+            updated = sched.snooze(rid, delay_s=delay_s)
+        elif action == "dismiss":
+            updated = sched.dismiss(rid)
+        else:
+            self._send_json(400, {"error": f"Unknown action {action!r}"})
+            return
+        if updated is None:
+            self._send_json(404, {"error": f"Reminder {rid!r} not found"})
+            return
+        CHINTU_COMMAND_QUEUE.put({"reminder_sync": True})
+        self._send_json(200, {"reminder": updated.to_dict(now_ts=sched.now_fn()), **sched.status_snapshot()})
+
+    def do_DELETE(self):
+        if not self.path.startswith("/reminders/"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        if not self._check_auth():
+            return
+        rid = self.path[len("/reminders/") :].strip("/")
+        sched = get_active_reminder_scheduler()
+        updated = sched.cancel(rid)
+        if updated is None:
+            self._send_json(404, {"error": f"Reminder {rid!r} not found"})
+            return
+        CHINTU_COMMAND_QUEUE.put({"reminder_sync": True})
+        self._send_json(200, {"reminder": updated.to_dict(now_ts=sched.now_fn()), **sched.status_snapshot()})
 
 
 def start_chintu_server(
