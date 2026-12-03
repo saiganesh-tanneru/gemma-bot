@@ -12,6 +12,7 @@ Dimensions match cad/build_chintu_cad.py ("fitted" preset, mm -> m, Z up, face -
   overall  146.0 mm from base bottom to head top
   dock     92 x 92 x 16 mm clock charger, base sits 3 mm into pocket
 
+Phase 1 desk behavior (wake, dock clock, Pomodoro) lives in gemma_bot_controller.
 Device names match gemma_bot_controller:
 oled_display, camera, head_yaw, head_pitch, yaw_sensor, pitch_sensor, head_touch.
 """
