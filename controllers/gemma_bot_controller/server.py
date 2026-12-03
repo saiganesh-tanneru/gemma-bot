@@ -8,7 +8,22 @@ import threading
 from typing import Any, Dict, Optional
 
 import config
+from reminders import ReminderScheduler
 from state import COMMAND_QUEUE, ROBOT_STATE
+
+_ACTIVE_REMINDER_SCHEDULER: Optional[ReminderScheduler] = None
+
+
+def set_active_reminder_scheduler(scheduler: Optional[ReminderScheduler]) -> None:
+    global _ACTIVE_REMINDER_SCHEDULER
+    _ACTIVE_REMINDER_SCHEDULER = scheduler
+
+
+def get_active_reminder_scheduler() -> ReminderScheduler:
+    global _ACTIVE_REMINDER_SCHEDULER
+    if _ACTIVE_REMINDER_SCHEDULER is None:
+        _ACTIVE_REMINDER_SCHEDULER = ReminderScheduler()
+    return _ACTIVE_REMINDER_SCHEDULER
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _STR_FIELDS = {
@@ -95,13 +110,71 @@ class AICommandHandler(http.server.BaseHTTPRequestHandler):
             if not self._check_auth():
                 return
             self._send_json(200, ROBOT_STATE)
+        elif self.path == "/reminders":
+            if not self._check_auth():
+                return
+            sched = get_active_reminder_scheduler()
+            self._send_json(200, sched.status_snapshot())
         else:
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.end_headers()
             self.wfile.write(b"Gemma-Bot AI Command Server Active\n")
 
+    def _read_json_body(self):
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            self._send_json(400, {"error": "Missing Content-Length header"})
+            return None
+        try:
+            content_length = int(raw_len)
+        except ValueError:
+            self._send_json(400, {"error": "Invalid Content-Length header"})
+            return None
+        if content_length < 0:
+            self._send_json(400, {"error": "Negative Content-Length header"})
+            return None
+
+        max_bytes = getattr(self.server, "max_body_bytes", config.MAX_BODY_BYTES)
+        if content_length > max_bytes:
+            self._send_json(413, {"error": f"Payload exceeds {max_bytes} byte limit"}, close=True)
+            return None
+
+        body = self.rfile.read(content_length).decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(body) if body.strip() else {}
+            if not isinstance(parsed, dict):
+                raise ValueError("Command payload must be a JSON object")
+            return parsed
+        except Exception as exc:
+            self._send_json(400, {"error": str(exc)})
+            return None
+
     def do_POST(self):
+        if self.path == "/reminders":
+            if not self._check_auth():
+                return
+            parsed = self._read_json_body()
+            if parsed is None:
+                return
+            sched = get_active_reminder_scheduler()
+            if parsed.get("phrase"):
+                res = sched.execute_phrase(str(parsed["phrase"]), source=str(parsed.get("source") or "api"))
+                if res is None:
+                    self._send_json(400, {"error": "Could not parse reminder phrase"})
+                    return
+                self._send_json(201, {**res, **sched.status_snapshot()})
+                return
+            rec = sched.create(
+                title=str(parsed.get("title") or "Reminder"),
+                in_s=float(parsed["in_s"]) if parsed.get("in_s") is not None else None,
+                due_at=float(parsed["due_at"]) if parsed.get("due_at") is not None else None,
+                recurrence=str(parsed.get("recurrence") or "none"),
+                source=str(parsed.get("source") or "api"),
+            )
+            self._send_json(201, {"reminder": rec.to_dict(now_ts=sched.now_fn()), **sched.status_snapshot()})
+            return
+
         if self.path != "/command":
             self.send_response(404)
             self.end_headers()
@@ -110,27 +183,10 @@ class AICommandHandler(http.server.BaseHTTPRequestHandler):
         if not self._check_auth():
             return
 
-        raw_len = self.headers.get("Content-Length")
-        if raw_len is None:
-            self._send_json(400, {"error": "Missing Content-Length header"})
+        parsed = self._read_json_body()
+        if parsed is None:
             return
         try:
-            content_length = int(raw_len)
-        except ValueError:
-            self._send_json(400, {"error": "Invalid Content-Length header"})
-            return
-        if content_length < 0:
-            self._send_json(400, {"error": "Negative Content-Length header"})
-            return
-
-        max_bytes = getattr(self.server, "max_body_bytes", config.MAX_BODY_BYTES)
-        if content_length > max_bytes:
-            self._send_json(413, {"error": f"Payload exceeds {max_bytes} byte limit"}, close=True)
-            return
-
-        body = self.rfile.read(content_length).decode("utf-8", errors="replace")
-        try:
-            parsed = json.loads(body)
             cmd = validate_command_payload(parsed)
         except Exception as exc:
             self._send_json(400, {"error": str(exc)})
@@ -138,6 +194,46 @@ class AICommandHandler(http.server.BaseHTTPRequestHandler):
 
         COMMAND_QUEUE.put(cmd)
         self._send_json(200, {"status": "received", "command": cmd})
+
+    def do_PATCH(self):
+        if not self.path.startswith("/reminders/"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        if not self._check_auth():
+            return
+        rid = self.path[len("/reminders/") :].strip("/")
+        parsed = self._read_json_body()
+        if parsed is None:
+            return
+        sched = get_active_reminder_scheduler()
+        action = str(parsed.get("action") or "dismiss").lower().strip()
+        if action == "snooze":
+            updated = sched.snooze(rid, delay_s=float(parsed.get("delay_s") or 300.0))
+        elif action == "dismiss":
+            updated = sched.dismiss(rid)
+        else:
+            self._send_json(400, {"error": f"Unknown action {action!r}"})
+            return
+        if updated is None:
+            self._send_json(404, {"error": f"Reminder {rid!r} not found"})
+            return
+        self._send_json(200, {"reminder": updated.to_dict(now_ts=sched.now_fn()), **sched.status_snapshot()})
+
+    def do_DELETE(self):
+        if not self.path.startswith("/reminders/"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        if not self._check_auth():
+            return
+        rid = self.path[len("/reminders/") :].strip("/")
+        sched = get_active_reminder_scheduler()
+        updated = sched.cancel(rid)
+        if updated is None:
+            self._send_json(404, {"error": f"Reminder {rid!r} not found"})
+            return
+        self._send_json(200, {"reminder": updated.to_dict(now_ts=sched.now_fn()), **sched.status_snapshot()})
 
 
 def start_command_server(
