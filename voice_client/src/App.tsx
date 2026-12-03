@@ -12,6 +12,9 @@ export const App: React.FC = () => {
     telemetry,
     micVolume,
     error,
+    reminders,
+    activeReminder,
+    actOnReminder,
     startCall,
     stopCall,
   } = useVoiceAssistant();
@@ -127,6 +130,47 @@ export const App: React.FC = () => {
         {error && (
           <div className="error-banner">
             <span>{error}</span>
+          </div>
+        )}
+
+        {/* Active / Pending Reminders Strip */}
+        {(activeReminder || reminders.length > 0) && (
+          <div
+            style={{
+              width: '100%',
+              marginBottom: '1rem',
+              padding: '0.75rem 1rem',
+              borderRadius: '0.75rem',
+              background: activeReminder ? 'rgba(250, 204, 21, 0.12)' : 'rgba(255, 255, 255, 0.04)',
+              border: activeReminder ? '1px solid rgba(250, 204, 21, 0.4)' : '1px solid rgba(255, 255, 255, 0.08)',
+              fontSize: '0.85rem',
+            }}
+          >
+            <div style={{ fontWeight: 600, marginBottom: '0.35rem', color: activeReminder ? '#fde047' : '#a5f3fc' }}>
+              {activeReminder ? `Reminder Due: ${activeReminder.title}` : `Reminders (${reminders.length})`}
+            </div>
+            {reminders.slice(0, 3).map((r) => (
+              <div
+                key={r.id}
+                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginTop: '0.25rem' }}
+              >
+                <span>{r.title}</span>
+                <span style={{ display: 'flex', gap: '0.35rem' }}>
+                  <button
+                    onClick={() => actOnReminder(r.id, 'snooze')}
+                    style={{ fontSize: '0.7rem', padding: '0.15rem 0.45rem', borderRadius: '0.35rem', cursor: 'pointer' }}
+                  >
+                    +5m
+                  </button>
+                  <button
+                    onClick={() => actOnReminder(r.id, 'dismiss')}
+                    style={{ fontSize: '0.7rem', padding: '0.15rem 0.45rem', borderRadius: '0.35rem', cursor: 'pointer' }}
+                  >
+                    Done
+                  </button>
+                </span>
+              </div>
+            ))}
           </div>
         )}
 

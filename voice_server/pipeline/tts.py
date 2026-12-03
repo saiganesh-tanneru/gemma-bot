@@ -3,7 +3,9 @@ import base64
 import io
 import logging
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import wave
 from pathlib import Path
@@ -61,26 +63,38 @@ class VoicePipelineTTS:
         self.sarvam_model = sarvam_model
         self.sarvam_speaker = sarvam_speaker
         self.sarvam_language = sarvam_language
+        self._model_path = model_path
+        self._voices_path = voices_path
         self.kokoro = None
         self._http_client = httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0))
 
         if self.engine == "kokoro":
-            if model_path.is_file() and voices_path.is_file():
-                import onnxruntime as ort
-                from kokoro_onnx import Kokoro
-
-                opts = ort.SessionOptions()
-                opts.intra_op_num_threads = 4
-                opts.inter_op_num_threads = 1
-                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-                session = ort.InferenceSession(str(model_path), sess_options=opts, providers=["CPUExecutionProvider"])
-                self.kokoro = Kokoro(str(model_path), str(voices_path))
-                self.kokoro.sess = session
-                logger.info("Kokoro-82M TTS initialized from %s", model_path)
-            else:
+            if not self._try_load_kokoro():
                 logger.warning("Kokoro model files not found at %s; falling back to Sarvam/macOS TTS", model_path)
                 if self.sarvam_api_key:
                     self.engine = "sarvam"
+
+    def _try_load_kokoro(self) -> bool:
+        if self.kokoro is not None:
+            return True
+        if not (self._model_path.is_file() and self._voices_path.is_file()):
+            return False
+        try:
+            import onnxruntime as ort
+            from kokoro_onnx import Kokoro
+
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 4
+            opts.inter_op_num_threads = 1
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            session = ort.InferenceSession(str(self._model_path), sess_options=opts, providers=["CPUExecutionProvider"])
+            self.kokoro = Kokoro(str(self._model_path), str(self._voices_path))
+            self.kokoro.sess = session
+            logger.info("Kokoro-82M TTS initialized from %s", self._model_path)
+            return True
+        except Exception as exc:
+            logger.warning("Failed to initialize Kokoro offline TTS: %s", exc)
+            return False
 
     async def close(self) -> None:
         await self._http_client.aclose()
@@ -140,12 +154,30 @@ class VoicePipelineTTS:
         wav_bytes = base64.b64decode(audios[0])
         return _wav_to_pcm16(wav_bytes)
 
+    def _synthesize_espeak(self, text: str) -> bytes:
+        binary = shutil.which("espeak-ng") or shutil.which("espeak")
+        if not binary:
+            return b""
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            tmp_path = f.name
+        try:
+            subprocess.run([binary, "-w", tmp_path, text], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with wave.open(tmp_path, "rb") as wf:
+                return wf.readframes(wf.getnframes())
+        except Exception:
+            return b""
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
     def _synthesize_kokoro_sync(self, text: str, voice: Optional[str] = None) -> bytes:
         indic_voice = self.detect_indic_voice(text)
-        if indic_voice:
+        if indic_voice and sys.platform == "darwin" and shutil.which("say"):
             return self._synthesize_mac_say(text, indic_voice)
         if self.kokoro is None:
-            return self._synthesize_mac_say(text, self.mac_voice)
+            if sys.platform == "darwin" and shutil.which("say"):
+                return self._synthesize_mac_say(text, self.mac_voice)
+            return self._synthesize_espeak(text)
         samples, _sr = self.kokoro.create(text, voice=voice or self.default_voice, speed=self.speed)
         int16_samples = (np.clip(samples, -1.0, 1.0) * 32767).astype(np.int16)
         return int16_samples.tobytes()
@@ -156,8 +188,9 @@ class VoicePipelineTTS:
             try:
                 return await self._synthesize_sarvam(text)
             except Exception as exc:
-                logger.warning("Sarvam voice TTS failed (%s); falling back", exc)
-                if self.kokoro is not None:
+                logger.warning("Sarvam voice TTS failed (%s); falling back to offline TTS", exc)
+                self._try_load_kokoro()
+                if self.kokoro is not None or (sys.platform == "darwin" and shutil.which("say")) or shutil.which("espeak-ng") or shutil.which("espeak"):
                     return await asyncio.to_thread(self._synthesize_kokoro_sync, text, voice)
                 return b""
         return await asyncio.to_thread(self._synthesize_kokoro_sync, text, voice)

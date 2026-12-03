@@ -156,6 +156,13 @@ def _cheer(p: float) -> GesturePose:
     )
 
 
+def _blink_slow(p: float) -> GesturePose:
+    """Sleepy blink used by the wake ritual's flutter tag."""
+    if p < 0.45:
+        return GesturePose(blink_progress=p / 0.45, pitch=0.08 * (p / 0.45))
+    return GesturePose(blink_progress=(1.0 - p) / 0.55, pitch=0.08 * ((1.0 - p) / 0.55))
+
+
 def _yawn(p: float) -> GesturePose:
     split = 0.5625
     if p < split:
@@ -199,6 +206,7 @@ GESTURES: Dict[str, Gesture] = {
     "bow": Gesture(frames=70, trajectory=_bow, default_mood="HAPPY", aliases=("respect",)),
     "cheer": Gesture(frames=70, trajectory=_cheer, default_mood="STAR_EYES", aliases=("celebrate",)),
     "yawn": Gesture(frames=80, trajectory=_yawn, default_mood="SLEEPY"),
+    "blink_slow": Gesture(frames=90, trajectory=_blink_slow, default_mood="SLEEPY"),
     "shy": Gesture(frames=65, trajectory=_shy, default_mood="LOVE", aliases=("bashful",)),
     "peek_a_boo": Gesture(frames=85, trajectory=_peek_a_boo, default_mood="SURPRISED", aliases=("hide",)),
     "dizzy_spin": Gesture(frames=90, trajectory=_dizzy_spin, default_mood="DIZZY", aliases=("swirl", "orbital")),

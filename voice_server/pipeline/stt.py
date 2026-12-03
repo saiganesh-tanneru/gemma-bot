@@ -51,6 +51,12 @@ class SpeechToText:
         self.sarvam_mode = sarvam_mode
         self._http_client = httpx.AsyncClient(timeout=httpx.Timeout(sarvam_timeout, connect=5.0))
         self.model = None
+        self._fallback_model = None
+        self._fallback_engine: Optional[str] = None
+        self._model_size = model_size
+        self._device = device
+        self._compute_type = compute_type
+        self._cpu_threads = cpu_threads
 
         if self.engine == "sarvam":
             logger.info("Using Sarvam AI Speech-to-Text (%s).", self.sarvam_model)
@@ -128,15 +134,67 @@ class SpeechToText:
         confidence = info.language_probability or 0.0
         return transcript, detected_lang, confidence
 
+    def _ensure_offline_fallback(self) -> bool:
+        if self._fallback_model is not None:
+            return True
+        try:
+            from faster_whisper import WhisperModel
+
+            self._fallback_model = WhisperModel(
+                self._model_size,
+                device=self._device,
+                compute_type=self._compute_type,
+                cpu_threads=self._cpu_threads,
+            )
+            self._fallback_engine = "faster-whisper"
+            return True
+        except Exception:
+            pass
+        try:
+            import onnx_asr
+
+            model_id = f"OpenVoiceOS/ai4bharat-indicconformer-{self.indic_lang}-onnx"
+            self._fallback_model = onnx_asr.load_model(model_id)
+            self._fallback_engine = "ai4bharat"
+            return True
+        except Exception as exc:
+            logger.warning("Offline STT fallback unavailable: %s", exc)
+            return False
+
+    def _transcribe_fallback_sync(
+        self,
+        audio_float32: np.ndarray,
+        language: Optional[str] = None,
+    ) -> Tuple[str, str, float]:
+        if not self._ensure_offline_fallback():
+            return "", "unknown", 0.0
+        if audio_float32.dtype != np.float32:
+            audio_float32 = audio_float32.astype(np.float32)
+        if self._fallback_engine == "ai4bharat":
+            result = self._fallback_model.recognize(audio_float32, sample_rate=16000)
+            return (str(result).strip() if result else ""), self.indic_lang, 1.0
+        segments, info = self._fallback_model.transcribe(
+            audio_float32,
+            language=language,
+            beam_size=1,
+            condition_on_previous_text=False,
+            temperature=0.0,
+        )
+        transcript = " ".join(seg.text.strip() for seg in segments).strip()
+        return transcript, (info.language or "unknown"), (info.language_probability or 0.0)
+
     async def transcribe(
         self,
         audio_float32: np.ndarray,
         language: Optional[str] = None,
     ) -> Tuple[str, str, float]:
         if self.engine == "sarvam":
+            if not self.sarvam_api_key:
+                logger.warning("SARVAM_API_KEY missing; using offline STT fallback")
+                return await asyncio.to_thread(self._transcribe_fallback_sync, audio_float32, language)
             try:
                 return await self._transcribe_sarvam(audio_float32, language=language)
             except Exception as exc:
-                logger.warning("Sarvam STT failed: %s", exc)
-                return "", "unknown", 0.0
+                logger.warning("Sarvam STT failed (%s); attempting offline STT fallback", exc)
+                return await asyncio.to_thread(self._transcribe_fallback_sync, audio_float32, language)
         return await asyncio.to_thread(self._transcribe_sync, audio_float32, language)

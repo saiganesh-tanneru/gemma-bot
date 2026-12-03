@@ -25,6 +25,15 @@ export interface ChatMessage {
   timestamp: Date;
 }
 
+export interface ReminderItem {
+  id: string;
+  title: string;
+  status: string;
+  remaining_s: number;
+  recurrence: string;
+  effective_due_iso?: string | null;
+}
+
 export function useVoiceAssistant() {
   const [state, setState] = useState<AssistantState>('IDLE');
   const [isConnected, setIsConnected] = useState(false);
@@ -32,6 +41,8 @@ export function useVoiceAssistant() {
   const [telemetry, setTelemetry] = useState<TelemetryMetrics | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [micVolume, setMicVolume] = useState<number>(0);
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [activeReminder, setActiveReminder] = useState<ReminderItem | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const captureRef = useRef<AudioCaptureManager | null>(null);
@@ -44,6 +55,42 @@ export function useVoiceAssistant() {
     const host = window.location.hostname || 'localhost';
     return `ws://${host}:8000/ws`;
   };
+
+  const getApiBase = () => {
+    const host = window.location.hostname || 'localhost';
+    return `http://${host}:8000`;
+  };
+
+  const refreshReminders = useCallback(async () => {
+    try {
+      const res = await fetch(`${getApiBase()}/api/reminders`);
+      if (res.ok) {
+        const data = await res.json();
+        setReminders(Array.isArray(data.reminders) ? data.reminders : []);
+        setActiveReminder(data.active_reminder || null);
+      }
+    } catch {
+      // Offline / server down
+    }
+  }, []);
+
+  const actOnReminder = useCallback(async (id: string, action: 'dismiss' | 'snooze' | 'cancel') => {
+    try {
+      const method = action === 'cancel' ? 'DELETE' : 'PATCH';
+      const res = await fetch(`${getApiBase()}/api/reminders/${encodeURIComponent(id)}`, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: method === 'PATCH' ? JSON.stringify({ action, delay_s: 300 }) : undefined,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setReminders(Array.isArray(data.reminders) ? data.reminders : []);
+        setActiveReminder(data.active_reminder || null);
+      }
+    } catch {
+      // Ignore network errors
+    }
+  }, []);
 
   const handlePlaybackEnded = useCallback(() => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -116,6 +163,16 @@ export function useVoiceAssistant() {
                 timestamp: new Date(),
               },
             ]);
+          } else if (msg.type === 'reminder_due') {
+            if (msg.reminder) {
+              setActiveReminder(msg.reminder);
+            }
+            if (Array.isArray(msg.reminders)) {
+              setReminders(msg.reminders);
+            }
+          } else if (msg.type === 'reminder_update') {
+            setReminders(Array.isArray(msg.reminders) ? msg.reminders : []);
+            setActiveReminder(msg.active_reminder || null);
           } else if (msg.type === 'telemetry') {
             setTelemetry({
               stt_ms: msg.stt_ms,
@@ -169,10 +226,11 @@ export function useVoiceAssistant() {
   }, [handlePlaybackEnded, stopCall]);
 
   useEffect(() => {
+    refreshReminders();
     return () => {
       stopCall();
     };
-  }, [stopCall]);
+  }, [stopCall, refreshReminders]);
 
   return {
     state,
@@ -181,6 +239,9 @@ export function useVoiceAssistant() {
     telemetry,
     micVolume,
     error,
+    reminders,
+    activeReminder,
+    actOnReminder,
     startCall,
     stopCall,
   };

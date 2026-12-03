@@ -1,0 +1,44 @@
+---
+tags:
+  - devlog
+  - index
+status: active
+---
+
+# DevLogs
+
+Back to [[00-Index]].
+
+Store chronological debugging notes, session summaries, and non-obvious implementation findings here.
+
+## Logs
+- [[2026-11-27-obsidian-knowledge-base]] — Obsidian vault, agent instructions, and gitignore for local workspace state.
+- [[2026-11-27-chintu-freecad-model]] — 4-part FreeCAD parametric model, STEP/STL exports, and Pan/Tilt/CoM CAD verification.
+- [[2026-11-27-emotion-engine]] — Reusable MIT Emotion Engine package (`EyeConfig` morphing, weighted roulette, chirps, and controller/intent refactor).
+- [[2026-11-27-chintu-weather-playground]] — Live Open-Meteo weather + 7 creative multi-beat animated weather shows in Playground.
+- [[2026-11-28-offline-reminders]] — Persistent offline-capable reminders in Chintu Playground and full-stack voice/CLI/controller fallbacks.
+
+## Naming Convention
+`YYYY-MM-DD-short-topic.md`
+
+## Note Template
+```markdown
+---
+tags:
+  - devlog
+date: YYYY-MM-DD
+related:
+  - "[[Architecture/System-Overview]]"
+---
+
+# Title
+
+## Context
+What problem or feature was worked on.
+
+## Findings / Changes
+- Key files touched and why.
+
+## Verification
+- Tests or manual checks run.
+```

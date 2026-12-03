@@ -45,6 +45,6 @@ async def run_warmup(vad: SileroVAD, stt: SpeechToText, tts: VoicePipelineTTS) -
     if config.SARVAM_API_KEY:
         logger.info("✓ Sarvam AI configured (LLM=%s, TTS=%s)", config.SARVAM_LLM_MODEL, config.VOICE_TTS_ENGINE)
     else:
-        logger.warning("SARVAM_API_KEY is not set; voice LLM replies will prompt for configuration.")
+        logger.info("SARVAM_API_KEY not set; offline reminder router, fallback responder, and local STT/TTS active.")
 
     logger.info("Warmup completed in %.1fms.", (time.perf_counter() - t0) * 1000)

@@ -2,6 +2,8 @@ import asyncio
 from enum import Enum
 import json
 import logging
+import os
+import sys
 import time
 from typing import Dict, List, Optional, Set
 
@@ -10,6 +12,7 @@ import httpx
 import numpy as np
 
 import config
+from reminders import ReminderScheduler, ReminderStore
 from voice_server.pipeline.chunker import SentenceChunker
 from voice_server.pipeline.directives import DirectiveTagExtractor, extract_user_robot_action
 from voice_server.pipeline.llm import SarvamStreamingClient
@@ -80,6 +83,7 @@ class VoiceSession:
         tts: VoicePipelineTTS,
         llm: SarvamStreamingClient,
         broadcaster: Optional[EventBroadcaster] = None,
+        reminder_scheduler: Optional[ReminderScheduler] = None,
     ):
         self.ws = websocket
         self.vad_model = vad_model
@@ -87,6 +91,13 @@ class VoiceSession:
         self.tts = tts
         self.llm = llm
         self.broadcaster = broadcaster
+        if reminder_scheduler is not None:
+            self.reminder_scheduler = reminder_scheduler
+        else:
+            in_pytest = "pytest" in sys.modules or bool(os.getenv("PYTEST_CURRENT_TEST"))
+            self.reminder_scheduler = ReminderScheduler(
+                store=ReminderStore(db_path=":memory:") if in_pytest else ReminderStore()
+            )
 
         self.state: SessionState = SessionState.IDLE
         self.detector = VoiceActivityDetector(
@@ -200,6 +211,7 @@ class VoiceSession:
         await self._emit_event(transcript_event)
 
         self.turn_action = extract_user_robot_action(transcript)
+        self._pending_transcript = transcript
 
         self.conversation_history.append({"role": "user", "content": transcript})
         if len(self.conversation_history) > 6:
@@ -251,11 +263,69 @@ class VoiceSession:
             await self.send_audio_bytes(pcm_bytes)
         return first_audio_sent
 
+    async def notify_reminder_due(self, reminder_dict: dict) -> None:
+        """Pushes a due-reminder alert to the connected browser client and speaks offline/online."""
+        await self.send_json({"type": "reminder_due", "reminder": reminder_dict})
+        title = str(reminder_dict.get("title") or "Reminder")
+        if self.state in (SessionState.IDLE, SessionState.LISTENING) and self.tts is not None:
+            self.utterance_end_time = time.perf_counter()
+            await self._emit_robot_action({"mood": "SURPRISED", "gesture": "perk_up"})
+            await self.send_json({"type": "transcript", "role": "assistant", "text": f"Reminder: {title}."})
+            await self._emit_event({"type": "llm_sentence", "text": f"Reminder: {title}.", "mood": "SURPRISED"})
+            pcm_bytes = await self.tts.synthesize_sentence(f"Reminder: {title}.")
+            if pcm_bytes:
+                await self.set_state(SessionState.SPEAKING, extra={"mood": "SURPRISED", "gesture": "perk_up"})
+                await self.send_audio_bytes(pcm_bytes)
+            else:
+                await self.set_state(SessionState.LISTENING)
+
+    def _apply_reminder_directives(self, items: list) -> None:
+        for fields in items:
+            op = str(fields.get("op") or "create").lower().strip()
+            if op in ("create", "set", "add"):
+                title = str(fields.get("title") or "Reminder")
+                delay_s = float(fields["delay_s"]) if fields.get("delay_s") else None
+                recurrence = str(fields.get("recurrence") or "none")
+                self.reminder_scheduler.create(title=title, in_s=delay_s, recurrence=recurrence, source="voice")
+            elif op == "snooze":
+                self.reminder_scheduler.snooze(delay_s=float(fields.get("delay_s") or 300.0))
+            elif op == "dismiss":
+                self.reminder_scheduler.dismiss()
+
     async def _generate_and_stream_response(self) -> None:
         full_assistant_reply: List[str] = []
         directive_extractor = DirectiveTagExtractor()
         try:
             await self.set_state(SessionState.THINKING)
+
+            # Offline-first local router: intercept reminder commands before cloud LLM
+            latest_user = getattr(self, "_pending_transcript", "") or (
+                self.conversation_history[-1]["content"] if self.conversation_history else ""
+            )
+            self._pending_transcript = ""
+            local_rem = self.reminder_scheduler.execute_phrase(latest_user, source="voice")
+            if local_rem is not None:
+                rem_action = {
+                    k: local_rem[k] for k in ("mood", "gesture") if k in local_rem and local_rem[k]
+                }
+                if rem_action:
+                    self.turn_action.update(rem_action)
+                    await self._emit_robot_action(self.turn_action)
+                reply_text = str(local_rem.get("speech") or "Done.")
+                turn_mood = str(self.turn_action.get("mood") or "HAPPY")
+                has_explicit_gesture = bool(self.turn_action.get("gesture"))
+                first_audio_sent = await self._dispatch_sentence(
+                    reply_text, False, turn_mood, has_explicit_gesture
+                )
+                self.conversation_history.append({"role": "assistant", "content": reply_text})
+                snap = self.reminder_scheduler.status_snapshot()
+                await self.send_json({"type": "reminder_update", **snap})
+                await self._emit_event({"type": "reminder_update", **snap})
+                await self.send_json({"type": "turn_complete"})
+                if not first_audio_sent:
+                    await self.set_state(SessionState.LISTENING)
+                return
+
             if self.turn_action:
                 await self._emit_robot_action(self.turn_action)
             self.chunker.reset()
@@ -319,6 +389,12 @@ class VoiceSession:
             if complete_reply:
                 clean_reply = SarvamStreamingClient.clean_voice_text(complete_reply)
                 self.conversation_history.append({"role": "assistant", "content": clean_reply})
+
+            if directive_extractor.reminder_directives:
+                self._apply_reminder_directives(directive_extractor.reminder_directives)
+                snap = self.reminder_scheduler.status_snapshot()
+                await self.send_json({"type": "reminder_update", **snap})
+                await self._emit_event({"type": "reminder_update", **snap})
 
             await self.send_json({"type": "turn_complete"})
             if not first_audio_sent:
