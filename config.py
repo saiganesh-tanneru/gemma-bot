@@ -106,6 +106,7 @@ GEMMA_TALK_WS_URL = os.environ.get("GEMMA_TALK_WS_URL", f"ws://127.0.0.1:{VOICE_
 WORLD_PATH = Path(os.environ.get("GEMMA_WORLD_PATH", str(REPO_ROOT / "worlds" / "gemma_bot.wbt")))
 ASSETS_DIR = Path(os.environ.get("GEMMA_ASSETS_DIR", str(REPO_ROOT / "docs" / "assets")))
 LOG_DIR = Path(os.environ.get("GEMMA_LOG_DIR", str(REPO_ROOT / "logs")))
+REMINDERS_DB_PATH = Path(os.environ.get("GEMMA_REMINDERS_DB", str(REPO_ROOT / "data" / "reminders.db")))
 WEBOTS_APP = os.environ.get("WEBOTS_APP", "/Applications/Webots.app/Contents/MacOS/webots")
 
 # Timeouts & intervals (seconds)
