@@ -6,7 +6,8 @@ Startup sequence:
 2. Charging sleep: Act 0 sleep face, head bowed -12 deg, display 40%, tiny
    charging corner glyph, servos detached after 20 s.
 3. Wake triggers: 'wake Chintu up', head tap, 'Hey Chintu', alarm, unplug from
-   charging-sleep, cold power-on. Ignored mid-ritual.
+   charging-sleep, cold power-on when she is not charging. Ignored mid-ritual.
+   Plugging in never starts the ritual.
 """
 
 from pathlib import Path

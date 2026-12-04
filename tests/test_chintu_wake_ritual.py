@@ -398,6 +398,40 @@ def test_check9_rehearsals_a_through_e():
     print("REHEARSAL_TIMINGS:", json.dumps(results))
 
 
+def test_cold_boot_and_plug_in_never_start_the_ritual_while_charging():
+    """Charging at the end of the boot hold stays asleep. Plugging in does not wake her."""
+    already = ChargingSensor()
+    already.set_manual_override(True)
+    audio_already = NullAudioCuePlayer()
+    plugged_at_boot = ChintuStateMachine(
+        audio_player=audio_already,
+        charging_sensor=already,
+        cold_startup=True,
+    )
+    assert plugged_at_boot.state == ChintuState.CHARGING_SLEEP
+    _advance_seconds(plugged_at_boot, 3.0)
+    assert plugged_at_boot.state == ChintuState.CHARGING_SLEEP
+    assert plugged_at_boot.wake_count == 0
+    assert audio_already.events == []
+
+    sensor = ChargingSensor()
+    audio_mid = NullAudioCuePlayer()
+    mid_hold = ChintuStateMachine(audio_player=audio_mid, charging_sensor=sensor, cold_startup=True)
+    assert mid_hold.state == ChintuState.SLEEP
+    _advance_seconds(mid_hold, 0.5)
+    sensor.set_manual_override(True)
+    _advance_seconds(mid_hold, 2.5)
+    assert mid_hold.state == ChintuState.CHARGING_SLEEP
+    assert mid_hold.wake_count == 0
+    assert audio_mid.events == []
+
+    # Unplug from that charging-sleep still runs the ritual.
+    sensor.set_manual_override(False)
+    mid_hold.step(0.02)
+    assert mid_hold.state == ChintuState.STIR
+    assert [e.cue_name for e in audio_mid.events] == ["stir_chirp"]
+
+
 def test_playground_http_server_and_webots_controller_startup():
     while not CHINTU_COMMAND_QUEUE.empty():
         CHINTU_COMMAND_QUEUE.get_nowait()
