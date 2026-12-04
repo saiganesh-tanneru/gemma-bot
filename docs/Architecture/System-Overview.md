@@ -14,6 +14,7 @@ Back to [[00-Index]].
 
 1. **Webots Simulation & Controller** (`worlds/`, `protos/`, `controllers/gemma_bot_controller/`)
    - Worlds: `worlds/gemma_bot.wbt` (default fitted-CAD desk world using `GemaBotReview` for Chintu) and `worlds/gemabot_review_plan.wbt` (full WFH desk scene; see [[DEMO_REVIEW_PLAN]]).
+   - `protos/GemaBotReview.proto` runs `chintu_controller`. That controller serves the Face Playground and draws the same frames on `oled_display`, with head motion on `head_yaw` / `head_pitch` and cue audio on the `speaker` device. See [[Architecture/ADR-002-chintu-webots-playground-parity]].
    - Controller modules:
      - `gemma_bot_controller.py` — Main Webots supervisor/robot loop, animation state, and auto-detected Display sizing (`502×410` AMOLED in Webots, `128×64` fallback in tests).
      - `emotion_engine/` — Reusable MIT-licensed Emotion Engine (`EyeConfig` 12-float `500 ms` morphing across 29 emotions, `Energy`/`Boredom`/`Bond` weighted roulette, `BlinkController`, declarative idle postures, and PCM chirp synthesis).

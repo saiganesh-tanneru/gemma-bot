@@ -17,7 +17,7 @@ Welcome to the `gemma-bot` Obsidian vault (`docs/`). Open this folder in Obsidia
 - [[DEMO_REVIEW_PLAN|Review-Plan Concept World]] — Stationary GemaBot world (`worlds/gemabot_review_plan.wbt`) setup & device contract
 
 ## Sections
-- **Architecture & Decisions:** [[Architecture/System-Overview]], [[Architecture/ADR-001-emotion-engine-and-solar-head|ADR-001: Emotion Engine & Solar Head]]
+- **Architecture & Decisions:** [[Architecture/System-Overview]], [[Architecture/ADR-001-emotion-engine-and-solar-head|ADR-001: Emotion Engine & Solar Head]], [[Architecture/ADR-002-chintu-webots-playground-parity|ADR-002: Chintu Playground on the Webots robot]]
 - **Active Tasks & Plans:** [[Tasks/README|Tasks Hub]], [[Tasks/esp32-s3-emotion-and-solar-port|ESP32-S3 Emotion Engine & Solar Port]]
 - **Dev & Debug Logs:** [[DevLogs/README|DevLogs Hub]]
 

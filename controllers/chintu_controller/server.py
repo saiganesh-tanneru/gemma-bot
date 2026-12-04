@@ -64,6 +64,7 @@ CHINTU_STATUS: Dict[str, Any] = {
     "next_reminder": None,
     "reminders": [],
     "last_reminder_reply": "",
+    "preview": None,
     "tag_log": [],
     "frame": {},
 }

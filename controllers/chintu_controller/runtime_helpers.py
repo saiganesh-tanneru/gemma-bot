@@ -2,7 +2,8 @@
 
 from typing import Callable, Optional
 
-from controllers.chintu_controller.audio_cues import AudioCuePlayer, SystemAudioCuePlayer
+from controllers.chintu_controller.audio_cues import AudioCuePlayer
+from controllers.chintu_controller.face_renderer import build_storyboard_frame
 from controllers.chintu_controller.hardware import ChargingSensor, DockDetector, ServoRig
 from controllers.chintu_controller.server import CHINTU_COMMAND_QUEUE, CHINTU_STATUS
 from controllers.chintu_controller.wake_engine import ChintuStateMachine
@@ -22,6 +23,10 @@ def process_chintu_command_queue(
         if cmd.get("cold_startup"):
             active_machine = on_cold_startup()
             continue
+        if "preview" in cmd:
+            active_machine.set_display_preview(cmd.get("preview"))
+        else:
+            active_machine.set_display_preview(None)
         if cmd.get("kicked_off_dock"):
             active_machine.trigger_kicked_off_dock()
             continue
@@ -102,6 +107,25 @@ def process_chintu_command_queue(
     return active_machine
 
 
+def frame_for_output(machine: ChintuStateMachine, live_frame):
+    """Returns the frame the OLED and /status should show.
+
+    A playground preview replaces the pixels only. The wake state keeps running.
+    """
+    name = getattr(machine, "preview_name", None)
+    if not name:
+        return live_frame
+    progress = (float(machine.now_s) * 0.25) % 1.0
+    charging = name == "sleep" and bool(machine.charging.is_charging())
+    return build_storyboard_frame(name, progress=progress, is_charging=charging)
+
+
+def _player_is_audible(audio_player: Optional[AudioCuePlayer]) -> bool:
+    if audio_player is None:
+        return False
+    return bool(getattr(audio_player, "audible", False))
+
+
 def sync_chintu_status(
     machine: ChintuStateMachine,
     servo_rig: ServoRig,
@@ -135,7 +159,8 @@ def sync_chintu_status(
         "yawn_wav_duration_s": round(machine.yawn_duration_s, 4),
         "tts_calls_during_wake": machine.tts_call_count_during_wake,
         "alarm_remaining_s": machine.alarm_remaining_s,
-        "host_audio": isinstance(audio_player, SystemAudioCuePlayer),
+        "host_audio": _player_is_audible(audio_player),
+        "preview": getattr(machine, "preview_name", None),
         "last_audio_cue": (
             {"seq": len(events), "cue": events[-1].cue_name}
             if events
