@@ -10,7 +10,7 @@ WorldInfo {
   title "Chintu Desktop Companion"
   info [
     "Review-plan concept: stationary GemaBot on a clock charging dock, WFH desk."
-    "Reuses gemma_bot_controller (head_yaw, head_pitch, oled_display, camera, head_touch)."
+    "Controller chintu_controller (head_yaw, head_pitch, oled_display, camera, speaker, head_touch)."
     "Open this world in Webots R2025a. See docs/DEMO_REVIEW_PLAN.md."
   ]
   basicTimeStep 16

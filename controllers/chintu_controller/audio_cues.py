@@ -420,8 +420,20 @@ class AudioCuePlayer(ABC):
         """Releases any active playback handles."""
 
 
+def host_playback_argv() -> Optional[List[str]]:
+    """Returns the host WAV player command, or None when this machine cannot play audio."""
+    if sys.platform == "darwin" and shutil.which("afplay"):
+        return ["afplay"]
+    for tool in ("aplay", "paplay"):
+        if shutil.which(tool):
+            return [tool]
+    return None
+
+
 class NullAudioCuePlayer(AudioCuePlayer):
     """Silent cue player that still validates and measures real WAV assets."""
+
+    audible = False
 
     def __init__(self, yawn_wav_path: Path = BABY_YAWN_WAV_PATH) -> None:
         self.yawn_wav_path = Path(yawn_wav_path)
@@ -451,19 +463,20 @@ class SystemAudioCuePlayer(AudioCuePlayer):
         self._procs: List[subprocess.Popen] = []
         self._tmp_files: List[str] = []
 
+    @property
+    def audible(self) -> bool:
+        return host_playback_argv() is not None
+
     def _spawn_player(self, wav_path: str) -> None:
         self._reap_finished()
-        cmd = None
-        if sys.platform == "darwin" and shutil.which("afplay"):
-            cmd = ["afplay", wav_path]
-        else:
-            for tool in ("aplay", "paplay"):
-                if shutil.which(tool):
-                    cmd = [tool, wav_path]
-                    break
-        if cmd is None:
+        argv = host_playback_argv()
+        if argv is None:
             return
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(
+            [*argv, wav_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         self._procs.append(proc)
 
     def _reap_finished(self) -> None:
@@ -516,9 +529,79 @@ class SystemAudioCuePlayer(AudioCuePlayer):
         self._tmp_files.clear()
 
 
+class WebotsSpeakerAudioCuePlayer(AudioCuePlayer):
+    """Plays cue WAVs on a Webots Speaker. The yawn is the file on disk, never a resynthesis.
+
+    Host playback is used only when the Speaker device is missing or rejects the file.
+    """
+
+    def __init__(self, speaker, yawn_wav_path: Path = BABY_YAWN_WAV_PATH) -> None:
+        self.speaker = speaker
+        self.yawn_wav_path = Path(yawn_wav_path)
+        self.yawn_duration_s = measure_wav_duration(self.yawn_wav_path)
+        self.events: List[AudioPlaybackEvent] = []
+        self.played_paths: List[str] = []
+        self._tmp_files: List[str] = []
+        self._host = SystemAudioCuePlayer(yawn_wav_path=self.yawn_wav_path)
+        self.uses_speaker = speaker is not None and hasattr(speaker, "playSound")
+
+    @property
+    def audible(self) -> bool:
+        if self.uses_speaker:
+            return True
+        return bool(self._host.audible)
+
+    def _write_temp(self, wav_bytes: bytes, prefix: str) -> str:
+        fd, path = tempfile.mkstemp(prefix=prefix, suffix=".wav")
+        try:
+            os.write(fd, wav_bytes)
+        finally:
+            os.close(fd)
+        self._tmp_files.append(path)
+        return path
+
+    def _emit_file(self, path: str) -> None:
+        if self.uses_speaker:
+            try:
+                # playSound(left, right, sound, volume, pitch, balance, loop)
+                self.speaker.playSound(self.speaker, self.speaker, path, 1.0, 1.0, 0.0, False)
+                self.played_paths.append(path)
+                return
+            except Exception:
+                pass
+        self._host._spawn_player(path)
+
+    def play_stir_chirp(self, now_s: float = 0.0) -> None:
+        self.events.append(AudioPlaybackEvent("stir_chirp", None, STIR_TONE_DURATION_S * 2.0, now_s))
+        self._emit_file(self._write_temp(synthesize_stir_chirp_wav(), "chintu_stir_"))
+
+    def play_baby_yawn(self, now_s: float = 0.0) -> float:
+        # Real file playback only — never copy, trim, or synthesize the yawn.
+        self.events.append(
+            AudioPlaybackEvent("baby_yawn", str(self.yawn_wav_path), self.yawn_duration_s, now_s)
+        )
+        self._emit_file(str(self.yawn_wav_path))
+        return self.yawn_duration_s
+
+    def play_reaction_chirp(self, kind: str = "pat", now_s: float = 0.0) -> None:
+        self.events.append(AudioPlaybackEvent(f"reaction_{kind}", None, 0.18, now_s))
+        self._emit_file(self._write_temp(synthesize_sfx_wav(kind), "chintu_sfx_"))
+
+    def close(self) -> None:
+        self._host.close()
+        for path in self._tmp_files:
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        self._tmp_files.clear()
+
+
 def create_audio_cue_player(
     enabled: Optional[bool] = None,
     yawn_wav_path: Path = BABY_YAWN_WAV_PATH,
+    speaker=None,
 ) -> AudioCuePlayer:
     """Creates a local-first audio cue player; muted under pytest or CHINTU_AUDIO=0."""
     if enabled is None:
@@ -529,5 +612,7 @@ def create_audio_cue_player(
         else:
             enabled = True
     if enabled:
+        if speaker is not None and hasattr(speaker, "playSound"):
+            return WebotsSpeakerAudioCuePlayer(speaker, yawn_wav_path=yawn_wav_path)
         return SystemAudioCuePlayer(yawn_wav_path=yawn_wav_path)
     return NullAudioCuePlayer(yawn_wav_path=yawn_wav_path)

@@ -174,6 +174,10 @@ class ChintuStateMachine:
         self._cold_boot_centered: bool = False
         self._prev_charging: bool = self.charging.is_charging()
         self._prev_docked: bool = self.dock.is_docked()
+        # Set when the charger is plugged in during STIR..FOUND_YOU. The ritual
+        # finishes, then she enters charging-sleep. Plugging in never restarts it.
+        self._charge_latched_in_ritual: bool = False
+        self.preview_name: Optional[str] = None
 
         self.meters = ChintuMeters(energy=100.0, boredom=0.0, bond=0.0)
         self.current_mood: str = "NEUTRAL"
@@ -735,6 +739,32 @@ class ChintuStateMachine:
             self.servos.move_to(10.0, 5.0, 0.3, now_s=self.now_s, wake_limits=True)
         return True
 
+    def set_display_preview(self, name: Optional[str]) -> None:
+        """Shows a storyboard face on the display without changing the wake state.
+
+        ``None`` or ``live`` returns the panel to the state machine's frame.
+        """
+        if name is None:
+            self.preview_name = None
+            return
+        key = str(name).strip().lower().replace("-", "_").replace(" ", "_")
+        aliases = {
+            "foundyou": "found_you",
+            "content": "content_idle",
+            "contentidle": "content_idle",
+            "idle": "content_idle",
+            "live": "",
+            "off": "",
+            "none": "",
+            "clear": "",
+        }
+        key = aliases.get(key, key)
+        if key in ("", "live"):
+            self.preview_name = None
+            return
+        if key in ("sleep", "stir", "flutter", "yawn", "look", "found_you", "content_idle"):
+            self.preview_name = key
+
     def set_weather_ambient(self, enabled: bool) -> None:
         self.weather_ambient = bool(enabled)
 
@@ -871,12 +901,16 @@ class ChintuStateMachine:
         if charging_now != self._prev_charging:
             if charging_now:
                 # Plugging in NEVER wakes, NEVER speaks, NEVER restarts anything.
-                if self.state == ChintuState.SLEEP:
+                if self.state in WAKE_STATES:
+                    # Finish the ritual already in progress, then charging-sleep.
+                    self._charge_latched_in_ritual = True
+                elif self.state == ChintuState.SLEEP:
                     self.state = ChintuState.CHARGING_SLEEP
-                elif self.state == ChintuState.IDLE_AWAKE:
-                    # Charging = sleeping; bow quietly into CHARGING_SLEEP
+                elif self.state in (ChintuState.IDLE_AWAKE, ChintuState.DROWSY):
+                    # Awake: bow into charging-sleep. Drowsy: cut the descent.
                     self._enter_sleep(bow_duration_s=0.8)
             else:
+                self._charge_latched_in_ritual = False
                 # Unplugging triggers wake ONLY if he was charging-sleeping
                 if self.state == ChintuState.CHARGING_SLEEP:
                     self._prev_charging = charging_now
@@ -1023,12 +1057,23 @@ class ChintuStateMachine:
                 self.meters.boredom = 0.0
                 self.meters.clamp()
                 self.last_interaction_s = self.now_s
-                self.blink_engine.enabled = True
-                self._enter_state(ChintuState.IDLE_AWAKE)
-                if self._pending_wake_reminder is not None:
+                settle_charging = self._charge_latched_in_ritual and self.charging.is_charging()
+                self._charge_latched_in_ritual = False
+                if settle_charging:
+                    # The wake still counted. Charging keeps her asleep and quiet.
                     pending = self._pending_wake_reminder
                     self._pending_wake_reminder = None
-                    self._trigger_reminder_ring(pending)
+                    self._enter_sleep(bow_duration_s=0.8)
+                    if pending is not None:
+                        self._active_reminder_id = pending.id
+                        self._active_reminder_title = pending.title
+                else:
+                    self.blink_engine.enabled = True
+                    self._enter_state(ChintuState.IDLE_AWAKE)
+                    if self._pending_wake_reminder is not None:
+                        pending = self._pending_wake_reminder
+                        self._pending_wake_reminder = None
+                        self._trigger_reminder_ring(pending)
 
         elif self.state == ChintuState.IDLE_AWAKE:
             # Energy drain (~4 h = 14400 s, 2x while speaking/reacting)
