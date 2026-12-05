@@ -6,6 +6,7 @@ These checks do not open the Webots GUI.
 
 import hashlib
 import importlib
+import os
 import sys
 import time
 import types
@@ -168,6 +169,11 @@ class _FakeSpeaker:
     def playSound(self, left, right, sound, volume, pitch, balance, loop):
         assert left is self and right is self
         assert loop is False
+        assert isinstance(sound, str)
+        assert os.path.isabs(sound)
+        assert os.path.isfile(sound)
+        assert sound.lower().endswith((".wav", ".mp3"))
+        assert not isinstance(sound, (bytes, bytearray))
         self.calls.append(sound)
 
 
@@ -191,6 +197,123 @@ def test_speaker_plays_the_real_yawn_file_and_synthesized_cues():
         assert blob != BABY_YAWN_WAV_PATH.read_bytes()
     player.close()
     assert BABY_YAWN_WAV_PATH.is_file()
+
+
+def test_libcontroller_speaker_receives_the_absolute_yawn_path():
+    """When the device tag is available, playback goes to the C API as UTF-8 bytes of the path."""
+    import controllers.chintu_controller.audio_cues as cues
+
+    cues._SPEAKER_CTYPES_READY = False
+    captured = {}
+
+    class _Fn:
+        argtypes = None
+        restype = None
+
+        def __call__(self, left, right, sound, volume, pitch, balance, loop):
+            captured["left"] = left
+            captured["right"] = right
+            captured["sound"] = sound
+            captured["loop"] = loop
+
+    previous = sys.modules.get("controller")
+    previous_wb = sys.modules.get("controller.wb")
+    package = types.ModuleType("controller")
+    package.__path__ = []
+    wb_mod = types.ModuleType("controller.wb")
+    wb_mod.wb = types.SimpleNamespace(wb_speaker_play_sound=_Fn())
+    sys.modules["controller"] = package
+    sys.modules["controller.wb"] = wb_mod
+    try:
+        speaker = _FakeSpeaker()
+        speaker._tag = 7
+        player = WebotsSpeakerAudioCuePlayer(speaker)
+        player.play_baby_yawn()
+        assert captured["left"] == 7 and captured["right"] == 7
+        assert captured["loop"] == 0
+        heard = captured["sound"]
+        assert isinstance(heard, (bytes, bytearray))
+        assert heard.decode("utf-8") == str(BABY_YAWN_WAV_PATH.resolve())
+        assert os.path.isfile(heard.decode("utf-8"))
+        assert speaker.calls == []
+    finally:
+        cues._SPEAKER_CTYPES_READY = False
+        if previous is None:
+            sys.modules.pop("controller", None)
+        else:
+            sys.modules["controller"] = previous
+        if previous_wb is None:
+            sys.modules.pop("controller.wb", None)
+        else:
+            sys.modules["controller.wb"] = previous_wb
+
+
+def test_sleep_blanket_pulls_up_and_is_down_by_the_end_of_stir():
+    audio = WebotsSpeakerAudioCuePlayer(_FakeSpeaker())
+    sensor = ChargingSensor()
+    machine = ChintuStateMachine(audio_player=audio, charging_sensor=sensor, cold_startup=False)
+    machine.trigger_tap()
+    _run_until(machine, ChintuState.IDLE_AWAKE)
+    before = _cue_names(audio)
+    assert machine.trigger_wake_phrase("Chintu, go to sleep") is True
+    _run_until(machine, ChintuState.SLEEP, max_seconds=12.0)
+    early = machine.step(0.05)
+    assert early.blanket_alpha == pytest.approx(0.05 / 0.8, abs=0.05)
+    _advance(machine, 0.9)
+    tucked = machine.step(0.02)
+    assert machine.state == ChintuState.SLEEP
+    assert tucked.blanket_alpha == 1.0
+    assert _cue_names(audio) == before + ["baby_yawn"]
+    assert machine.tts_call_count_during_wake == 0
+
+    # Plug-in while awake bows into charging-sleep and tucks the same blanket.
+    sensor.set_manual_override(False)
+    awake = ChintuStateMachine(audio_player=WebotsSpeakerAudioCuePlayer(_FakeSpeaker()), charging_sensor=sensor, cold_startup=False)
+    awake.trigger_tap()
+    _run_until(awake, ChintuState.IDLE_AWAKE)
+    sensor.set_manual_override(True)
+    awake.step(0.02)
+    assert awake.state == ChintuState.CHARGING_SLEEP
+    rising = awake.step(0.2)
+    assert 0.2 < rising.blanket_alpha < 0.6
+    _advance(awake, 0.8)
+    assert awake.step(0.02).blanket_alpha == 1.0
+
+    # Mid-ritual plug settles into charging-sleep with the sheets coming up, then a wake drops them in Stir.
+    ritual = ChintuStateMachine(audio_player=WebotsSpeakerAudioCuePlayer(_FakeSpeaker()), cold_startup=False)
+    ritual.trigger_tap()
+    _run_until(ritual, ChintuState.YAWN)
+    ritual.charging.set_manual_override(True)
+    _run_until(ritual, ChintuState.CHARGING_SLEEP)
+    assert ritual.step(0.05).blanket_alpha < 0.2
+    _advance(ritual, 1.0)
+    assert ritual.step(0.02).blanket_alpha == 1.0
+    tucked_frame = ritual.step(0.02)
+    assert tucked_frame.blanket_alpha == 1.0
+    target = RecordingDisplayTarget()
+    FaceRenderer(target=target, disp_w=502, disp_h=410).render(tucked_frame)
+    # Sleep brightness is 0.40, so the quilt color is scaled before it hits the panel.
+    quilt = 0x264659
+    b = tucked_frame.brightness
+    scaled = (
+        (int(((quilt >> 16) & 0xFF) * b) << 16)
+        | (int(((quilt >> 8) & 0xFF) * b) << 8)
+        | int((quilt & 0xFF) * b)
+    )
+    assert any(op[0] == "rect" and op[5] == scaled for op in target.ops)
+
+    ritual.charging.set_manual_override(False)
+    ritual.step(0.02)
+    assert ritual.state == ChintuState.STIR
+    opening = ritual.step(0.02)
+    assert opening.blanket_alpha > 0.5
+    _advance(ritual, 0.5)
+    assert ritual.state == ChintuState.STIR
+    assert ritual.step(0.02).blanket_alpha == 0.0
+    _run_until(ritual, ChintuState.YAWN)
+    yawn_frame = ritual.step(0.02)
+    assert yawn_frame.blanket_alpha == 0.0
+    assert any(event.cue_name == "baby_yawn" and event.file_path and os.path.samefile(event.file_path, BABY_YAWN_WAV_PATH) for event in ritual.audio.events)
 
 
 def test_system_player_is_not_audible_without_a_host_tool(monkeypatch):

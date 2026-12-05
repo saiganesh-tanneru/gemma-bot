@@ -68,6 +68,8 @@ ACT3_SETTLE_S = 0.2
 ACT4_LOOK_S = 3.4
 ACT5_FOUND_S = 3.3
 SLEEP_SERVO_DETACH_S = 20.0
+SLEEP_BLANKET_RISE_S = 0.8  # pull the sheets up as she bows into sleep
+STIR_BLANKET_DROP_S = 0.45  # sheets are down again inside Stir; act timing is unchanged
 INACTIVITY_DROWSY_S = 1800.0  # 30 min with no interaction
 
 
@@ -236,6 +238,9 @@ class ChintuStateMachine:
         self._drowsy_yawn_started: bool = False
         self._drowsy_bow_started: bool = False
         self._drowsy_yawn_start_s: float = 1.2
+        # Sheets: rise when she enters sleep, stay tucked, drop during Stir.
+        self._sleep_blanket_start_s: float = 0.0
+        self._blanket_drop_from: float = 0.0
 
         # Initialize Act 0 sleep posture safely
         self.servos.attach()
@@ -260,9 +265,19 @@ class ChintuStateMachine:
         self.state = new_state
         self.state_enter_s = self.now_s
 
+    def _sleep_blanket_level(self) -> float:
+        """0..1 pull-up since she entered sleep. Holds at 1 once the sheets are tucked."""
+        rise = max(1e-3, SLEEP_BLANKET_RISE_S)
+        u = (self.now_s - self._sleep_blanket_start_s) / rise
+        return max(0.0, min(1.0, u))
+
     def _enter_sleep(self, bow_duration_s: float = 0.8) -> None:
+        previous = self.state
         target = ChintuState.CHARGING_SLEEP if self.charging.is_charging() else ChintuState.SLEEP
         self._enter_state(target)
+        if previous not in SLEEP_STATES:
+            self._sleep_blanket_start_s = self.now_s
+            self._blanket_drop_from = 0.0
         self.blink_engine.enabled = False
         self.servos.move_to(0.0, -12.0, bow_duration_s, now_s=self.now_s, wake_limits=True)
         self.meters.energy = 100.0
@@ -274,6 +289,7 @@ class ChintuStateMachine:
         if self.state not in SLEEP_STATES and self.state != ChintuState.DROWSY:
             return False
 
+        self._blanket_drop_from = self._sleep_blanket_level() if self.state in SLEEP_STATES else 0.0
         self._cold_boot_pending = False
         self.wake_start_s = self.now_s
         self._yawn_sound_played = False
@@ -1206,11 +1222,14 @@ class ChintuStateMachine:
                 zzz_phase=zzz,
                 is_charging=(self.state == ChintuState.CHARGING_SLEEP),
                 brightness=0.40,
+                blanket_alpha=self._sleep_blanket_level(),
+                weather_phase=self.now_s,
             )
 
         if self.state == ChintuState.STIR:
             left = 0.25 * min(1.0, elapsed / 0.4)
             right = 0.0 if elapsed < 0.8 else 0.25 * min(1.0, (elapsed - 0.8) / 0.4)
+            drop_u = min(1.0, elapsed / max(1e-3, STIR_BLANKET_DROP_S))
             return FaceFrameState(
                 face_mode="stir",
                 mood="SLEEPY",
@@ -1219,6 +1238,8 @@ class ChintuStateMachine:
                 bell_alpha=1.0 if self.now_s < self._alarm_bell_until_s else 0.0,
                 dizzy_phase=self.now_s,
                 brightness=0.40 + 0.60 * min(1.0, elapsed / 0.6),
+                blanket_alpha=self._blanket_drop_from * max(0.0, 1.0 - drop_u),
+                weather_phase=self.now_s,
             )
 
         if self.state == ChintuState.FLUTTER:

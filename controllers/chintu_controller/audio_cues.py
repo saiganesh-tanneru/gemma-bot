@@ -8,6 +8,7 @@ Only two cues exist in the wake ritual:
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import ctypes
 import io
 import math
 import os
@@ -420,6 +421,74 @@ class AudioCuePlayer(ABC):
         """Releases any active playback handles."""
 
 
+_SPEAKER_CTYPES_READY = False
+
+
+def _arm_webots_speaker_ctypes() -> None:
+    """Tell ctypes that wb_speaker_play_sound's path argument is a UTF-8 char*.
+
+    Without argtypes, a Python str is handed to C as wide characters. strlen then
+    stops at the first embedded NUL, and Webots logs a one-character invalid URL.
+    """
+    global _SPEAKER_CTYPES_READY
+    if _SPEAKER_CTYPES_READY:
+        return
+    try:
+        from controller.wb import wb
+    except Exception:
+        return
+    fn = getattr(wb, "wb_speaker_play_sound", None)
+    if fn is None:
+        return
+    try:
+        fn.argtypes = (
+            ctypes.c_ushort,
+            ctypes.c_ushort,
+            ctypes.c_char_p,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_int,
+        )
+        fn.restype = None
+    except Exception:
+        return
+    _SPEAKER_CTYPES_READY = True
+
+
+def _play_sound_file(speaker, path: str, pinned: List[bytes]) -> None:
+    """Play an existing absolute .wav/.mp3. Never passes raw sample bytes to Webots."""
+    absolute = os.path.abspath(os.fspath(path))
+    if not isinstance(absolute, str) or not absolute.lower().endswith((".wav", ".mp3")) or not os.path.isfile(absolute):
+        raise FileNotFoundError(f"Speaker sound must be an existing .wav or .mp3 file, got {path!r}")
+    encoded = absolute.encode("utf-8")
+    pinned.append(encoded)
+    _arm_webots_speaker_ctypes()
+    tag = getattr(speaker, "_tag", None)
+    wb = None
+    if tag is not None:
+        try:
+            from controller.wb import wb as wb_lib
+            wb = wb_lib
+        except Exception:
+            wb = None
+    if wb is not None and getattr(wb, "wb_speaker_play_sound", None) is not None:
+        wb.wb_speaker_play_sound(int(tag), int(tag), encoded, 1.0, 1.0, 0.0, 0)
+        return
+    play = getattr(speaker, "playSound", None)
+    if play is None:
+        return
+    func = getattr(play, "__func__", play)
+    names = getattr(getattr(func, "__code__", None), "co_varnames", ())
+    argc = getattr(getattr(func, "__code__", None), "co_argcount", 7)
+    # Webots' API is static playSound(left, right, sound, ...). A bound method
+    # whose first parameter is the sound itself must not receive the device as the path.
+    if names and names[0] == "self" and argc <= 6:
+        play(absolute, 1.0, 1.0, 0.0, False)
+    else:
+        play(speaker, speaker, absolute, 1.0, 1.0, 0.0, False)
+
+
 def host_playback_argv() -> Optional[List[str]]:
     """Returns the host WAV player command, or None when this machine cannot play audio."""
     if sys.platform == "darwin" and shutil.which("afplay"):
@@ -542,6 +611,7 @@ class WebotsSpeakerAudioCuePlayer(AudioCuePlayer):
         self.events: List[AudioPlaybackEvent] = []
         self.played_paths: List[str] = []
         self._tmp_files: List[str] = []
+        self._pinned_paths: List[bytes] = []
         self._host = SystemAudioCuePlayer(yawn_wav_path=self.yawn_wav_path)
         self.uses_speaker = speaker is not None and hasattr(speaker, "playSound")
 
@@ -561,15 +631,15 @@ class WebotsSpeakerAudioCuePlayer(AudioCuePlayer):
         return path
 
     def _emit_file(self, path: str) -> None:
+        absolute = os.path.abspath(os.fspath(path))
         if self.uses_speaker:
             try:
-                # playSound(left, right, sound, volume, pitch, balance, loop)
-                self.speaker.playSound(self.speaker, self.speaker, path, 1.0, 1.0, 0.0, False)
-                self.played_paths.append(path)
+                _play_sound_file(self.speaker, absolute, self._pinned_paths)
+                self.played_paths.append(absolute)
                 return
             except Exception:
                 pass
-        self._host._spawn_player(path)
+        self._host._spawn_player(absolute)
 
     def play_stir_chirp(self, now_s: float = 0.0) -> None:
         self.events.append(AudioPlaybackEvent("stir_chirp", None, STIR_TONE_DURATION_S * 2.0, now_s))

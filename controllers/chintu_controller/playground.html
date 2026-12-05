@@ -1214,7 +1214,7 @@
     }
 
     function getPreviewFrame(name, t) {
-      if (name === 'sleep') return { face_mode:'sleep', mood:'SLEEPY', left_eye_open:0, right_eye_open:0, zzz_phase:(t%3)/3, face_bob_y:Math.sin(t*Math.PI/2), is_charging:charging, brightness:0.4 };
+      if (name === 'sleep') return { face_mode:'sleep', mood:'SLEEPY', left_eye_open:0, right_eye_open:0, zzz_phase:(t%3)/3, face_bob_y:Math.sin(t*Math.PI/2), is_charging:charging, brightness:0.4, blanket_alpha:1, weather_phase:t };
       if (name === 'stir') return { face_mode:'stir', mood:'SLEEPY', left_eye_open:0.25, right_eye_open:0.15, brightness:0.8 };
       if (name === 'flutter') return { face_mode:'flutter', mood:'SLEEPY', left_eye_open:0.65, right_eye_open:0.65, brightness:1 };
       if (name === 'yawn') return { face_mode:'yawn', mood:'SLEEPY', left_eye_open:0, right_eye_open:0.35, mouth_open:1, mouth_wobble:0.04*Math.sin(t*14), face_bob_y:1.6*Math.sin(t*9), brightness:1 };

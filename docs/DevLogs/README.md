@@ -19,6 +19,7 @@ Store chronological debugging notes, session summaries, and non-obvious implemen
 - [[2026-11-28-offline-reminders]] — Persistent offline-capable reminders in Chintu Playground and full-stack voice/CLI/controller fallbacks.
 - [[2026-12-04-main-verification-fixes]] — Charging no longer starts the Chintu cold-boot ritual, and the default Webots world no longer seats her on the clock dock.
 - [[2026-12-04-webots-playground-parity]] — Playground controls drive the Webots robot's screen, head, and speaker, and a plug during the wake ritual settles into charging-sleep.
+- [[2026-12-05-speaker-path-and-sleep-blanket]] — Speaker cues use absolute WAV paths, and sleep pulls the sheets up.
 
 ## Naming Convention
 `YYYY-MM-DD-short-topic.md`
