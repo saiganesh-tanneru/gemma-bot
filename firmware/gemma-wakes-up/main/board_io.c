@@ -18,6 +18,8 @@ static i2c_master_dev_handle_t s_axp;
 static i2c_master_dev_handle_t s_touch;
 static i2c_master_dev_handle_t s_rtc;
 static i2c_master_dev_handle_t s_codec;
+static i2c_master_dev_handle_t s_mic;
+static int s_mic_addr;
 static int s_touch_down;
 
 static i2c_master_dev_handle_t add_dev(uint8_t addr)
@@ -57,6 +59,16 @@ static int reg_write(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t val)
 i2c_master_dev_handle_t board_codec_device(void)
 {
     return s_codec;
+}
+
+i2c_master_dev_handle_t board_mic_device(void)
+{
+    return s_mic;
+}
+
+int board_mic_addr(void)
+{
+    return s_mic_addr;
 }
 
 void board_io_init(void)
@@ -103,7 +115,28 @@ void board_io_init(void)
 #endif
     ESP_LOGI(TAG, "IMU QMI8658 addr 0x%02x INT GPIO%d is not a wake source",
              GEMMA_IMU_ADDR, (int)GEMMA_IMU_INT);
-    ESP_LOGI(TAG, "ES7210 addr 0x%02x is unverified and unused", GEMMA_ES7210_ADDR_UNVERIFIED);
+    /* Schematic and the Waveshare wiki put the ES7210 at 0x40. Community
+     * captures use that too. AD0/AD1 can move it, so probe 0x40-0x43.
+     * The chip id is read later, once MCLK is running. Until that log
+     * shows 0x72, treat the address as provisional. */
+    {
+        static const uint8_t candidates[] = {
+            GEMMA_ES7210_ADDR_UNVERIFIED, 0x41, 0x42, 0x43
+        };
+        size_t i;
+        for (i = 0; i < sizeof(candidates); i++) {
+            if (i2c_master_probe(s_bus, candidates[i], 30) == ESP_OK) {
+                s_mic = add_dev(candidates[i]);
+                s_mic_addr = candidates[i];
+                break;
+            }
+        }
+        if (s_mic) {
+            ESP_LOGI(TAG, "ES7210 ACK at 0x%02x (provisional until chip id 0x72)", s_mic_addr);
+        } else {
+            ESP_LOGW(TAG, "ES7210 no ACK on 0x40-0x43. Wake-word capture is off. Address unverified.");
+        }
+    }
 }
 
 int board_charge_sample(int *vbus_in, int *charging)

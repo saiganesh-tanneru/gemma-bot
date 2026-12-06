@@ -56,6 +56,17 @@ Three wakes in a row (cold, pat, alarm), with the drowsy path between them, fini
 
 Needs the board: an ear at arm's length 30 s after sleep, to confirm the PWM pins are quiet. The model only knows the detach flag.
 
+## Wake word, provisioning, OTA
+
+Host model, `firmware/gemma-wakes-up/host/test_radio`:
+
+- The saved "Chintu" clip scores at or above the shipped threshold. The "gemma" clip does not. Threshold 0 fires on the Chintu clip. Threshold 1001 does not.
+- Feeding that detection into `GEMMA_TRIG_WAKE` from `CHARGING_SLEEP` enters `STIR` with zero speech events, and the same trigger during `YAWN` increments the ignored count and leaves the act running. Docked, the ritual still ends in charging-sleep.
+- Unprovisioned stays in advertising and does not join. Credentials request one join. The ritual flag suppresses the join and, if she was online, schedules the rejoin for after the ritual. Failures back off 1 s, 2 s, then up to 60 s. `wifi reset` returns to advertising.
+- OTA is allowed only for `IDLE_AWAKE` and `DIZZY` when power is present. Boot, sleep, charging-sleep, drowsy, and every ritual act are refused, including when VBUS is present. Battery idle is refused. `charge 0` does not clear a real VBUS sample. A manifest must be https and carry a 64-digit sha256. `1.2.9` is older than `1.2.10`. An image is healthy only after 15 s with init ok and no fault.
+
+Needs the board: an ES7210 capture (address and chip id in the boot log), a spoken "Chintu" and the score line, the ESP BLE Provisioning app against the printed pop, a real join, and a manifest fetch plus rollback. The host never opens a socket and never hears the mics.
+
 ## Not claimed
 
-No phone photo of the panel, no listener on the ES8311, no servo current measurement. Face PNGs in `docs/previews/` are the host rasteriser of the designer's table, clipped to the r=114 rounded panel.
+No phone photo of the panel, no listener on the ES8311, no servo current measurement, no over-the-air update on hardware. Face PNGs in `docs/previews/` are the host rasteriser of the designer's table, clipped to the r=114 rounded panel. The wake-word scores above are on synthetic clips, not on the watch microphones.

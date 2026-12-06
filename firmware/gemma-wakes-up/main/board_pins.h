@@ -45,7 +45,11 @@
 #define GEMMA_TP_RST GPIO_NUM_9
 #define GEMMA_TP_ADDR 0x38
 
-/* ---- Audio. ES7210 address is the schematic's 0x40 and is NOT verified. ---- */
+/* ---- Audio. ES7210 7-bit address is the schematic's 0x40.
+ * The Waveshare wiki lists the mic ADC on this I2C bus at that address,
+ * and board bring-up notes use 0x40 as well. It is still provisional
+ * until a boot log shows chip-id register 0x3D == 0x72 (the id Espressif's
+ * es7210 driver checks). The firmware probes 0x41-0x43 if 0x40 does not ACK. */
 #define GEMMA_ES8311_ADDR 0x18
 #define GEMMA_ES7210_ADDR_UNVERIFIED 0x40
 #define GEMMA_I2S_MCLK GPIO_NUM_16

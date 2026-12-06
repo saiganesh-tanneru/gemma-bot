@@ -4,4 +4,6 @@ sdkconfig.old
 managed_components/
 dependencies.lock
 host/test_ritual
+host/test_radio
 host/render_faces
+wakeword/cache/
