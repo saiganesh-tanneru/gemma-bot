@@ -1018,7 +1018,7 @@
     }
 
     async function sendCmd(payload) {
-      previewMode = null;
+      if (!Object.prototype.hasOwnProperty.call(payload, 'preview')) previewMode = null;
       try {
         const res = await fetch('/command', {
           method: 'POST',
@@ -1027,12 +1027,14 @@
         });
         if (!res.ok) {
           setCmdStatus(`Command failed (HTTP ${res.status})`, true);
-          return;
+          return false;
         }
-        const label = payload.phrase ? `Sent "${payload.phrase}"` : `Sent ${Object.keys(payload).join(', ')}`;
+        const label = payload.preview ? `Preview ${payload.preview}` : (payload.phrase ? `Sent "${payload.phrase}"` : `Sent ${Object.keys(payload).join(', ')}`);
         setCmdStatus(label, false);
+        return true;
       } catch (err) {
-        setCmdStatus('Playground server disconnected — restart run_playground.py and refresh.', true);
+        setCmdStatus('Chintu server disconnected — restart the Webots controller or run_playground.py, then refresh.', true);
+        return false;
       }
     }
 
@@ -1202,11 +1204,17 @@
       }).join('');
     }
 
-    function previewState(name) { previewMode = name; }
-    function clearPreview() { previewMode = null; }
+    function previewState(name) {
+      previewMode = name;
+      sendCmd({ preview: name }).then((ok) => { if (ok) previewMode = null; });
+    }
+    function clearPreview() {
+      previewMode = null;
+      sendCmd({ preview: 'live' });
+    }
 
     function getPreviewFrame(name, t) {
-      if (name === 'sleep') return { face_mode:'sleep', mood:'SLEEPY', left_eye_open:0, right_eye_open:0, zzz_phase:(t%3)/3, face_bob_y:Math.sin(t*Math.PI/2), is_charging:charging, brightness:0.4 };
+      if (name === 'sleep') return { face_mode:'sleep', mood:'SLEEPY', left_eye_open:0, right_eye_open:0, zzz_phase:(t%3)/3, face_bob_y:Math.sin(t*Math.PI/2), is_charging:charging, brightness:0.4, blanket_alpha:1, weather_phase:t };
       if (name === 'stir') return { face_mode:'stir', mood:'SLEEPY', left_eye_open:0.25, right_eye_open:0.15, brightness:0.8 };
       if (name === 'flutter') return { face_mode:'flutter', mood:'SLEEPY', left_eye_open:0.65, right_eye_open:0.65, brightness:1 };
       if (name === 'yawn') return { face_mode:'yawn', mood:'SLEEPY', left_eye_open:0, right_eye_open:0.35, mouth_open:1, mouth_wobble:0.04*Math.sin(t*14), face_bob_y:1.6*Math.sin(t*9), brightness:1 };

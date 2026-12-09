@@ -1075,6 +1075,8 @@ def build_storyboard_frame(state_name: str, progress: float = 0.5, is_charging: 
             zzz_phase=u,
             is_charging=is_charging,
             brightness=0.40,
+            blanket_alpha=1.0,
+            weather_phase=u,
         )
     if key == "stir":
         return FaceFrameState(

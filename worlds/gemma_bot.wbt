@@ -4,7 +4,6 @@ EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/project
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/backgrounds/protos/TexturedBackgroundLight.proto"
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/solids/protos/SolidBox.proto"
 EXTERNPROTO "../protos/GemaBotReview.proto"
-EXTERNPROTO "../protos/GemaClockDock.proto"
 
 WorldInfo {
   info [
@@ -17,7 +16,7 @@ Viewpoint {
   orientation 0.01624635726508382 -0.01728125654334697 -0.9997186674499472 4.773811574395105
   position -0.037985365063498394 -0.7674093477970783 0.11427964830367562
   near 0.02
-  follow "Gemma-Bot"
+  follow "Chintu"
 }
 TexturedBackground {
   texture "empty_office"
@@ -35,16 +34,6 @@ SolidBox {
     metalness 0.1
   }
 }
-GemaClockDock {
-}
 GemaBotReview {
-  hidden position_0_0 0.05259930546266288
-  hidden rotation_1 0 0 1 0.0525993054626596
-  hidden position_1_0 -0.12000000474061487
-  hidden linearVelocity_1 -2.646949519217129e-08 -2.0682610374658054e-09 1.5543137391835447e-16
-  hidden angularVelocity_1 1.4580529906524973e-10 -2.887206695463906e-09 0.1694933786781716
-  hidden rotation_2 -1 0 0 0.1200000047406161
-  hidden linearVelocity_2 -0.0009017094249772122 -5.542136551978162e-05 2.397962921341066e-13
-  hidden angularVelocity_2 2.5873994690290655e-10 -4.11404729621266e-09 0.1694933816167597
-  translation 0 0 0.013
+  translation 0 0 0
 }

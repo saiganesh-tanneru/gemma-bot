@@ -5,7 +5,7 @@ tags:
 date: 2026-12-06
 related:
   - "[[00-Index]]"
-  - "[[Architecture/ADR-002-on-device-chintu-wifi-ota]]"
+  - "[[Architecture/ADR-003-on-device-chintu-wifi-ota]]"
 ---
 
 # ESP32 wake word, BLE Wi-Fi, and OTA
