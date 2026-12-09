@@ -921,13 +921,18 @@ class ChintuStateMachine:
                 self.audio.play_reaction_chirp("whimper", now_s=self.now_s)
                 self._emit_tag(mood="PLEADING", gesture="confused")
 
-        # 3. Cold startup auto-wake after ~1.0s sleep face + safe servo center
+        # 3. Cold startup auto-wake after ~1.0s sleep face + safe servo center.
+        # Charging at the end of that hold stays in charging-sleep. Plugging in
+        # during the hold must not start the ritual; unplug still wakes above.
         if self._cold_boot_pending and self.state in SLEEP_STATES:
             if not self._cold_boot_centered and self.now_s >= 0.45:
                 self._cold_boot_centered = True
                 self.servos.move_to(0.0, -12.0, 0.45, now_s=self.now_s, wake_limits=True)
             if self.now_s >= COLD_BOOT_SLEEP_S:
-                self._start_wake_ritual("cold_startup")
+                if self.charging.is_charging():
+                    self._cold_boot_pending = False
+                else:
+                    self._start_wake_ritual("cold_startup")
 
         elapsed = self.now_s - self.state_enter_s
 
