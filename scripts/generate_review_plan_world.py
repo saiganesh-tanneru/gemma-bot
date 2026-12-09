@@ -12,8 +12,8 @@ Dimensions match cad/build_chintu_cad.py ("fitted" preset, mm -> m, Z up, face -
   overall  146.0 mm from base bottom to head top
   dock     92 x 92 x 16 mm clock charger, base sits 3 mm into pocket
 
-Device names match gemma_bot_controller:
-oled_display, camera, head_yaw, head_pitch, yaw_sensor, pitch_sensor, head_touch.
+Device names match the Chintu controller:
+oled_display, camera, speaker, head_yaw, head_pitch, yaw_sensor, pitch_sensor, head_touch.
 """
 
 from __future__ import annotations
@@ -972,11 +972,15 @@ def robot_proto(base: Mesh, head_shell: Mesh, logo_mesh: Mesh, bezel: Mesh, scre
           height 120
         }}"""
 
+    speaker = """Speaker {
+          name "speaker"
+        }"""
+
     return f"""#VRML_SIM R2025a utf8
 # Chintu fitted-CAD body (146 mm tall, Ø86 mm base, Ø32 mm ball socket,
 # 68x58x46 mm seamless head, 2.06" 502x410 AMOLED, 50x30 mm solar crown bumper).
 # Pan joint is head_yaw about Z (±80 deg); tilt joint is head_pitch about X through
-# the gimbal ball center (±26 deg). Device names match gemma_bot_controller.py.
+# the gimbal ball center (±26 deg). Device names match controllers/chintu_controller.
 
 PROTO GemaBotReview [
   field SFVec3f    translation  0 0 0
@@ -1047,6 +1051,7 @@ PROTO GemaBotReview [
                       {display}
                       {touch}
                       {camera}
+                      {speaker}
                     ]
                   }}
                 ]
@@ -1194,7 +1199,7 @@ WorldInfo {{
   title "Chintu Desktop Companion"
   info [
     "Review-plan concept: stationary GemaBot on a clock charging dock, WFH desk."
-    "Reuses gemma_bot_controller (head_yaw, head_pitch, oled_display, camera, head_touch)."
+    "Controller chintu_controller (head_yaw, head_pitch, oled_display, camera, speaker, head_touch)."
     "Open this world in Webots R2025a. See docs/DEMO_REVIEW_PLAN.md."
   ]
   basicTimeStep 16
@@ -1641,7 +1646,7 @@ def main() -> None:
     for path in (robot_path, WORLD_PATH):
         check_vrml(path)
     proto_text = robot_path.read_text(encoding="utf-8")
-    for name in ("oled_display", "camera", "head_yaw", "head_pitch", "yaw_sensor", "pitch_sensor", "head_touch"):
+    for name in ("oled_display", "camera", "speaker", "head_yaw", "head_pitch", "yaw_sensor", "pitch_sensor", "head_touch"):
         if f'name "{name}"' not in proto_text:
             raise SystemExit(f"missing device {name}")
     if f"width {OLED_DISP_W}" not in proto_text or f"height {OLED_DISP_H}" not in proto_text:

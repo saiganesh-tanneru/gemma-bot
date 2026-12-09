@@ -68,6 +68,8 @@ ACT3_SETTLE_S = 0.2
 ACT4_LOOK_S = 3.4
 ACT5_FOUND_S = 3.3
 SLEEP_SERVO_DETACH_S = 20.0
+SLEEP_BLANKET_RISE_S = 0.8  # pull the sheets up as she bows into sleep
+STIR_BLANKET_DROP_S = 0.45  # sheets are down again inside Stir; act timing is unchanged
 INACTIVITY_DROWSY_S = 1800.0  # 30 min with no interaction
 
 
@@ -174,6 +176,10 @@ class ChintuStateMachine:
         self._cold_boot_centered: bool = False
         self._prev_charging: bool = self.charging.is_charging()
         self._prev_docked: bool = self.dock.is_docked()
+        # Set when the charger is plugged in during STIR..FOUND_YOU. The ritual
+        # finishes, then she enters charging-sleep. Plugging in never restarts it.
+        self._charge_latched_in_ritual: bool = False
+        self.preview_name: Optional[str] = None
 
         self.meters = ChintuMeters(energy=100.0, boredom=0.0, bond=0.0)
         self.current_mood: str = "NEUTRAL"
@@ -232,6 +238,9 @@ class ChintuStateMachine:
         self._drowsy_yawn_started: bool = False
         self._drowsy_bow_started: bool = False
         self._drowsy_yawn_start_s: float = 1.2
+        # Sheets: rise when she enters sleep, stay tucked, drop during Stir.
+        self._sleep_blanket_start_s: float = 0.0
+        self._blanket_drop_from: float = 0.0
 
         # Initialize Act 0 sleep posture safely
         self.servos.attach()
@@ -256,9 +265,19 @@ class ChintuStateMachine:
         self.state = new_state
         self.state_enter_s = self.now_s
 
+    def _sleep_blanket_level(self) -> float:
+        """0..1 pull-up since she entered sleep. Holds at 1 once the sheets are tucked."""
+        rise = max(1e-3, SLEEP_BLANKET_RISE_S)
+        u = (self.now_s - self._sleep_blanket_start_s) / rise
+        return max(0.0, min(1.0, u))
+
     def _enter_sleep(self, bow_duration_s: float = 0.8) -> None:
+        previous = self.state
         target = ChintuState.CHARGING_SLEEP if self.charging.is_charging() else ChintuState.SLEEP
         self._enter_state(target)
+        if previous not in SLEEP_STATES:
+            self._sleep_blanket_start_s = self.now_s
+            self._blanket_drop_from = 0.0
         self.blink_engine.enabled = False
         self.servos.move_to(0.0, -12.0, bow_duration_s, now_s=self.now_s, wake_limits=True)
         self.meters.energy = 100.0
@@ -270,6 +289,7 @@ class ChintuStateMachine:
         if self.state not in SLEEP_STATES and self.state != ChintuState.DROWSY:
             return False
 
+        self._blanket_drop_from = self._sleep_blanket_level() if self.state in SLEEP_STATES else 0.0
         self._cold_boot_pending = False
         self.wake_start_s = self.now_s
         self._yawn_sound_played = False
@@ -735,6 +755,32 @@ class ChintuStateMachine:
             self.servos.move_to(10.0, 5.0, 0.3, now_s=self.now_s, wake_limits=True)
         return True
 
+    def set_display_preview(self, name: Optional[str]) -> None:
+        """Shows a storyboard face on the display without changing the wake state.
+
+        ``None`` or ``live`` returns the panel to the state machine's frame.
+        """
+        if name is None:
+            self.preview_name = None
+            return
+        key = str(name).strip().lower().replace("-", "_").replace(" ", "_")
+        aliases = {
+            "foundyou": "found_you",
+            "content": "content_idle",
+            "contentidle": "content_idle",
+            "idle": "content_idle",
+            "live": "",
+            "off": "",
+            "none": "",
+            "clear": "",
+        }
+        key = aliases.get(key, key)
+        if key in ("", "live"):
+            self.preview_name = None
+            return
+        if key in ("sleep", "stir", "flutter", "yawn", "look", "found_you", "content_idle"):
+            self.preview_name = key
+
     def set_weather_ambient(self, enabled: bool) -> None:
         self.weather_ambient = bool(enabled)
 
@@ -871,12 +917,16 @@ class ChintuStateMachine:
         if charging_now != self._prev_charging:
             if charging_now:
                 # Plugging in NEVER wakes, NEVER speaks, NEVER restarts anything.
-                if self.state == ChintuState.SLEEP:
+                if self.state in WAKE_STATES:
+                    # Finish the ritual already in progress, then charging-sleep.
+                    self._charge_latched_in_ritual = True
+                elif self.state == ChintuState.SLEEP:
                     self.state = ChintuState.CHARGING_SLEEP
-                elif self.state == ChintuState.IDLE_AWAKE:
-                    # Charging = sleeping; bow quietly into CHARGING_SLEEP
+                elif self.state in (ChintuState.IDLE_AWAKE, ChintuState.DROWSY):
+                    # Awake: bow into charging-sleep. Drowsy: cut the descent.
                     self._enter_sleep(bow_duration_s=0.8)
             else:
+                self._charge_latched_in_ritual = False
                 # Unplugging triggers wake ONLY if he was charging-sleeping
                 if self.state == ChintuState.CHARGING_SLEEP:
                     self._prev_charging = charging_now
@@ -1023,12 +1073,23 @@ class ChintuStateMachine:
                 self.meters.boredom = 0.0
                 self.meters.clamp()
                 self.last_interaction_s = self.now_s
-                self.blink_engine.enabled = True
-                self._enter_state(ChintuState.IDLE_AWAKE)
-                if self._pending_wake_reminder is not None:
+                settle_charging = self._charge_latched_in_ritual and self.charging.is_charging()
+                self._charge_latched_in_ritual = False
+                if settle_charging:
+                    # The wake still counted. Charging keeps her asleep and quiet.
                     pending = self._pending_wake_reminder
                     self._pending_wake_reminder = None
-                    self._trigger_reminder_ring(pending)
+                    self._enter_sleep(bow_duration_s=0.8)
+                    if pending is not None:
+                        self._active_reminder_id = pending.id
+                        self._active_reminder_title = pending.title
+                else:
+                    self.blink_engine.enabled = True
+                    self._enter_state(ChintuState.IDLE_AWAKE)
+                    if self._pending_wake_reminder is not None:
+                        pending = self._pending_wake_reminder
+                        self._pending_wake_reminder = None
+                        self._trigger_reminder_ring(pending)
 
         elif self.state == ChintuState.IDLE_AWAKE:
             # Energy drain (~4 h = 14400 s, 2x while speaking/reacting)
@@ -1161,11 +1222,14 @@ class ChintuStateMachine:
                 zzz_phase=zzz,
                 is_charging=(self.state == ChintuState.CHARGING_SLEEP),
                 brightness=0.40,
+                blanket_alpha=self._sleep_blanket_level(),
+                weather_phase=self.now_s,
             )
 
         if self.state == ChintuState.STIR:
             left = 0.25 * min(1.0, elapsed / 0.4)
             right = 0.0 if elapsed < 0.8 else 0.25 * min(1.0, (elapsed - 0.8) / 0.4)
+            drop_u = min(1.0, elapsed / max(1e-3, STIR_BLANKET_DROP_S))
             return FaceFrameState(
                 face_mode="stir",
                 mood="SLEEPY",
@@ -1174,6 +1238,8 @@ class ChintuStateMachine:
                 bell_alpha=1.0 if self.now_s < self._alarm_bell_until_s else 0.0,
                 dizzy_phase=self.now_s,
                 brightness=0.40 + 0.60 * min(1.0, elapsed / 0.6),
+                blanket_alpha=self._blanket_drop_from * max(0.0, 1.0 - drop_u),
+                weather_phase=self.now_s,
             )
 
         if self.state == ChintuState.FLUTTER:

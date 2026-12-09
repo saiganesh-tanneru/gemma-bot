@@ -17,6 +17,7 @@ from controllers.chintu_controller.audio_cues import (
 )
 from controllers.chintu_controller.hardware import ChargingSensor, DockDetector, ServoRig
 from controllers.chintu_controller.runtime_helpers import (
+    frame_for_output,
     process_chintu_command_queue,
     sync_chintu_status,
 )
@@ -49,14 +50,19 @@ class StandalonePlaygroundRuntime:
         self._sync_status(self.machine._build_face_frame(0.0))
 
     def _make_machine(self, cold_startup: bool = True) -> ChintuStateMachine:
-        return ChintuStateMachine(
+        previous = getattr(self, "machine", None)
+        machine = ChintuStateMachine(
             audio_player=self.audio_player,
             charging_sensor=self.charging_sensor,
             dock_detector=self.dock_detector,
             servo_rig=self.servo_rig,
             face_target_provider=self._detect_face_pan,
             cold_startup=cold_startup,
+            weather_service=getattr(previous, "weather_service", None) if previous is not None else None,
+            reminder_scheduler=getattr(previous, "reminder_scheduler", None) if previous is not None else None,
         )
+        set_active_reminder_scheduler(machine.reminder_scheduler)
+        return machine
 
     def _detect_face_pan(self) -> Optional[float]:
         return self._face_pan_override
@@ -85,8 +91,8 @@ class StandalonePlaygroundRuntime:
 
     def step_once(self) -> None:
         self.process_commands()
-        frame = self.machine.step(self.dt_s)
-        self._sync_status(frame)
+        live = self.machine.step(self.dt_s)
+        self._sync_status(frame_for_output(self.machine, live))
 
     def run_forever(self) -> None:
         if self.server is not None:
