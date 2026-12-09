@@ -12,7 +12,7 @@ related:
   - "[[DevLogs/2026-12-06-esp32-wake-wifi-ota]]"
 ---
 
-# ADR-002: On-device "Chintu", BLE Wi-Fi, and gated OTA
+# ADR-003: On-device "Chintu", BLE Wi-Fi, and gated OTA
 
 Back to [[00-Index]] | [[Architecture/System-Overview]]
 
