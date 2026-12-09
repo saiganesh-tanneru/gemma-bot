@@ -1,0 +1,3 @@
+train clips pos 85 recall 0.847 neg 90 false-accept 0.000; held-out pos 35 recall 0.886 neg 34 false-accept 0.000; thr 997; placeholder 0
+positive fixture pos-en-us-125-65
+negative fixture neg-en-us-gemma

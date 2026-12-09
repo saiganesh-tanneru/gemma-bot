@@ -16,6 +16,102 @@ static spi_device_handle_t s_lcd;
 static uint16_t *s_fb;
 static uint8_t *s_dma;
 static uint8_t s_panel = 0xFF;
+static const char *s_banner;
+
+/* 3x5 glyphs, top row in bits 14..12. Used only for the provisioning PoP. */
+static uint16_t banner_glyph(char c)
+{
+    switch (c) {
+    case '0': return 0x7B6F;
+    case '1': return 0x2C97;
+    case '2': return 0x73E7;
+    case '3': return 0x73CF;
+    case '4': return 0x5BC9;
+    case '5': return 0x79CF;
+    case '6': return 0x79EF;
+    case '7': return 0x7249;
+    case '8': return 0x7BEF;
+    case '9': return 0x7BCF;
+    case 'A': return 0x7BED;
+    case 'B': return 0x6BAE;
+    case 'C': return 0x7927;
+    case 'D': return 0x6B6E;
+    case 'E': return 0x79E7;
+    case 'F': return 0x79E4;
+    case 'P': return 0x7BE4;
+    case 'O': return 0x7B6F;
+    case ':': return 0x0210;
+    default: return 0;
+    }
+}
+
+static void blit_glyph(int x, int y, uint16_t g)
+{
+    int row;
+    int col;
+    const int scale = 4;
+    if (!g) {
+        return;
+    }
+    for (row = 0; row < 5; row++) {
+        int bits = (g >> ((4 - row) * 3)) & 7;
+        for (col = 0; col < 3; col++) {
+            int sy;
+            if ((bits & (4 >> col)) == 0) {
+                continue;
+            }
+            for (sy = 0; sy < scale; sy++) {
+                int sx;
+                int py = y + row * scale + sy;
+                if (py < 0 || py >= GEMMA_LCD_H) {
+                    continue;
+                }
+                for (sx = 0; sx < scale; sx++) {
+                    int px = x + col * scale + sx;
+                    if (px < 0 || px >= GEMMA_LCD_W) {
+                        continue;
+                    }
+                    s_fb[py * GEMMA_LCD_W + px] = 0xFFFF;
+                }
+            }
+        }
+    }
+}
+
+static void draw_banner(void)
+{
+    int n;
+    int step = 16;
+    int width;
+    int x;
+    int i;
+    if (!s_banner || !s_banner[0] || !s_fb) {
+        return;
+    }
+    n = (int)strlen(s_banner);
+    if (n > 16) {
+        n = 16;
+    }
+    width = n * step;
+    x = (GEMMA_LCD_W - width) / 2;
+    for (i = 0; i < n; i++) {
+        char c = s_banner[i];
+        if (c >= 'a' && c <= 'z') {
+            c = (char)(c - 'a' + 'A');
+        }
+        blit_glyph(x + i * step, 18, banner_glyph(c));
+    }
+}
+
+void display_set_banner(const char *text)
+{
+    s_banner = text;
+}
+
+int display_ok(void)
+{
+    return s_fb && s_dma && s_lcd ? 1 : 0;
+}
 
 /* Factory BSP init list, plus 0x3A=0x55 from the Arduino CO5300 demo so
  * the panel is in 16-bit color before the first frame. Brightness stays 0
@@ -123,6 +219,7 @@ void display_draw(const face_params_t *face)
         return;
     }
     face_render(s_fb, face);
+    draw_banner();
     if (face->panel <= 0x66 || face->panel != s_panel) {
         uint8_t level = face->panel;
         if (level > 0xF0) {

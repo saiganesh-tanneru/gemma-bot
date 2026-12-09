@@ -23,3 +23,5 @@ stateDiagram-v2
 ```
 
 A trigger that lands in STIR, FLUTTER, YAWN, LOOK_AROUND or FOUND_YOU is ignored. Plugging in never enters STIR. Servos detach 20 s after SLEEP or CHARGING_SLEEP and stay detached.
+
+The on-device "Chintu" detector posts that same wake-word trigger, including from CHARGING_SLEEP. Listening does not attach the servos. It is off during the five acts, because the speaker owns the I2S clocks, and a detection that was already queued is ignored. Wi-Fi joins and OTA are also held off for those acts. OTA additionally requires IDLE_AWAKE or DIZZY, and power from VBUS or the charger. Charging-sleep is still sleep, so a docked head does not update until she is awake.

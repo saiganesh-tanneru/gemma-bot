@@ -1,4 +1,10 @@
-# Name,     Type, SubType, Offset,  Size, Flags
-nvs,        data, nvs,     0x9000,  0x6000,
-phy_init,   data, phy,     0xf000,  0x1000,
-factory,    app,  factory, 0x10000, 4M,
+# ESP32-S3R8 on this board: 8 MB octal PSRAM in the module, external GD25Q256E
+# 32 MB flash (Waveshare schematic and product page). Two 6 MB OTA slots.
+# The yawn wav is embedded in the app, not a separate partition. 6 MB is the
+# old 4 MB factory image plus Wi-Fi, BLE, and TLS, with room left over.
+# Name,     Type, SubType, Offset,   Size, Flags
+nvs,        data, nvs,     0x9000,   0x6000,
+otadata,    data, ota,     0xf000,   0x2000,
+phy_init,   data, phy,     0x11000,  0x1000,
+ota_0,      app,  ota_0,   0x20000,  0x600000,
+ota_1,      app,  ota_1,   0x620000, 0x600000,
